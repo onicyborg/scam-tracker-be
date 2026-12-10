@@ -1,0 +1,11 @@
+{
+  "method": "POST",
+  "path": "/api/v1/foundation/echo",
+  "request": {
+    "message": "string"
+  },
+  "response": {
+    "message": "string",
+    "requestId": "uuid"
+  }
+}
