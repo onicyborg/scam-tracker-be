@@ -9,6 +9,7 @@ import pg from 'pg';
 import request from 'supertest';
 import { v7 } from 'uuid';
 import { createApps } from '../../dist/src/app.js';
+import { passwordHashing } from '../../dist/src/password.js';
 import { tables } from './schema.mjs';
 
 const databaseUrl = process.env.AUTH_SPIKE_DATABASE_URL;
@@ -29,6 +30,7 @@ test('ADR-002 integrates Better Auth sessions with the Nest Express bootstrap', 
     advanced: { database: { generateId: () => v7() } },
     emailAndPassword: {
       enabled: true,
+      password: passwordHashing,
       requireEmailVerification: true,
       sendResetPassword: async () => { resetSent = true; },
     },
@@ -53,11 +55,14 @@ test('ADR-002 integrates Better Auth sessions with the Nest Express bootstrap', 
       ...credentials, name: 'Synthetic Tester',
     }).expect(200);
     assert.match(signup.body.user.id, uuidV7);
+    const stored = await pool.query('SELECT password FROM auth_spike.accounts WHERE user_id = $1', [signup.body.user.id]);
+    assert.match(stored.rows[0].password, /^\$argon2id\$v=19\$/);
     await post('/api/auth/sign-in/email').send(credentials).expect(403);
     assert(verificationUrl, 'Expected a verification link in the email mock');
     const link = new URL(verificationUrl);
     await api.get(link.pathname + link.search).expect(302);
 
+    await post('/api/auth/sign-in/email').send({ ...credentials, password: 'wrong-password' }).expect(401);
     const login = await post('/api/auth/sign-in/email').send(credentials).expect(200);
     const cookies = login.headers['set-cookie'];
     const cookie = cookies.find(value => value.includes('session_token='));
