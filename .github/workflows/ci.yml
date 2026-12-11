@@ -9,6 +9,29 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: scamtracker
+          POSTGRES_PASSWORD: local-ci
+          POSTGRES_DB: auth_spike
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U scamtracker -d auth_spike"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -21,6 +44,12 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm build
       - run: pnpm test
+      - name: Validate Better Auth integration
+        env:
+          VAULT_MIGRATION_DATABASE_URL: postgresql://scamtracker:local-ci@localhost:${{ job.services.postgres.ports[5432] }}/auth_spike
+          AUTH_SPIKE_REDIS_URL: redis://localhost:${{ job.services.redis.ports[6379] }}
+          AUTH_SPIKE_DATABASE_URL: postgresql://scamtracker:local-ci@localhost:${{ job.services.postgres.ports[5432] }}/auth_spike
+        run: pnpm test:auth-spike
       - uses: actions/upload-artifact@v4
         with:
           name: foundation-contracts-v1

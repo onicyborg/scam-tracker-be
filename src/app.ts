@@ -5,7 +5,7 @@ import { ExpressAdapter } from '@nestjs/platform-express';
 import { ApiBody, ApiExcludeController, ApiOkResponse, DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import type { Request, Response, NextFunction } from 'express';
+import type { Request, Response, NextFunction, RequestHandler } from 'express';
 import pino from 'pino';
 import { z } from 'zod';
 import echo from '../contracts/echo-v1.json';
@@ -78,8 +78,12 @@ async function mount(controllers: ModuleMetadata['controllers'], deps: Dependenc
   return app;
 }
 
-export async function createApps(deps: Dependencies) {
+export async function createApps(deps: Dependencies, authHandler?: RequestHandler, accountHandler?: RequestHandler, staffHandler?: RequestHandler, profileHandler?: RequestHandler) {
   const publicApp = await mount([EchoController], deps);
+  if (authHandler) publicApp.getHttpAdapter().getInstance().all('/api/auth/{*path}', authHandler);
+  if (accountHandler) publicApp.use('/api/v1/me', accountHandler);
+  if (staffHandler) publicApp.use('/api/v1/admin', staffHandler);
+  if (profileHandler) publicApp.getHttpAdapter().getInstance().get('/api/v1/profiles/:id', profileHandler);
   const internalApp = await mount([InternalController], deps);
   const openApi = SwaggerModule.createDocument(publicApp, new DocumentBuilder().setTitle('ScamTracker').setVersion('1.0.0').build());
   return { publicApp, internalApp, openApi };

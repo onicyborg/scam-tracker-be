@@ -1,0 +1,1 @@
+ALTER TABLE "identity_vault"."sessions" ADD COLUMN "recovery_required" boolean DEFAULT false NOT NULL;

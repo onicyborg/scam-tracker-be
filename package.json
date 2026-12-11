@@ -3,12 +3,15 @@
   "private": true,
   "packageManager": "pnpm@10.33.1",
   "dependencies": {
+    "@better-auth/drizzle-adapter": "1.7.30",
     "@nestjs/common": "^11.2.12",
     "@nestjs/core": "^11.2.12",
     "@nestjs/platform-express": "^11.2.12",
     "@nestjs/swagger": "^11.4.8",
+    "better-auth": "1.7.30",
     "bullmq": "6.7.13",
     "drizzle-orm": "~0.45.4",
+    "express": "^5.2.1",
     "ioredis": "6.0.0",
     "pg": "8.23.1",
     "pino": "10.4.0",
@@ -25,17 +28,21 @@
     "drizzle-kit": "~0.31.11",
     "eslint": "^9.39.5",
     "supertest": "7.3.2",
+    "tsc-watch": "^7.2.1",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.75.0"
   },
   "scripts": {
     "build": "tsc && node dist/src/app.js --openapi",
     "start": "node dist/src/main.js",
+    "start:dev": "tsc-watch --noClear --onSuccess \"node --env-file-if-exists=.env dist/src/main.js\"",
     "lint": "eslint src",
     "typecheck": "tsc --noEmit",
     "test": "node --test dist/src/*.test.js",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "db:check": "node dist/src/db-check.js"
+    "db:check": "node dist/src/db-check.js",
+    "test:auth-spike": "pnpm db:migrate-vault && node --test test/auth-spike/*.test.mjs",
+    "db:migrate-vault": "drizzle-kit migrate --config drizzle.vault.config.ts"
   }
 }
