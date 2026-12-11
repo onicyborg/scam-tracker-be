@@ -29,6 +29,10 @@ export const checkerPublications = pgTable('checker_publications', {
   id: uuid().primaryKey().$defaultFn(v7),
   identifierId: uuid('identifier_id').notNull().references(() => checkerIdentifiers.id),
   reportId: uuid('report_id').references(() => reports.id),
+  publicId: uuid('public_id').defaultRandom().notNull().unique(),
+  sourceGroup: varchar('source_group', { length: 100 }),
+  sourceProof: varchar('source_proof', { length: 64 }),
+  approvalReviewId: uuid('approval_review_id'),
   state: checkerPublicationState().notNull().default('DRAFT'),
   assessment: checkerAssessment().notNull().default('REPORTED'),
   summary: varchar({ length: 1000 }),
@@ -41,3 +45,4 @@ export const checkerPublications = pgTable('checker_publications', {
 ]);
 
 export * from './reports/schema';
+export * from './operations/schema';

@@ -13,12 +13,14 @@ import contract from '../contracts/smoke-v1.json';
 import { CheckerController, checkerDependency, sendCheckerError } from './checker/controller';
 import type { Checker } from './checker/service';
 import { documentReportRoutes } from './reports/routes';
+import { documentOperations } from './operations/routes';
 
 export interface Dependencies {
   ready(): Promise<void>;
   enqueue(requestId: string): Promise<string>;
   checker?: Checker;
   reportsHandler?: RequestHandler;
+  operationsHandler?: RequestHandler;
 }
 
 const dependencies = Symbol('dependencies');
@@ -96,6 +98,7 @@ export async function createApps(deps: Dependencies, authHandler?: RequestHandle
     next();
   }, (req: Request, res: Response, next: NextFunction) => parseCheckerBody(req, res, next), rejectBody);
   if (deps.reportsHandler) publicApp.use('/api/v1', deps.reportsHandler);
+  if (deps.operationsHandler) publicApp.use('/api/v1', deps.operationsHandler);
   if (authHandler) publicApp.getHttpAdapter().getInstance().all('/api/auth/{*path}', authHandler);
   if (accountHandler) publicApp.use('/api/v1/me', accountHandler);
   if (staffHandler) publicApp.use('/api/v1/admin', staffHandler);
@@ -103,6 +106,7 @@ export async function createApps(deps: Dependencies, authHandler?: RequestHandle
   const internalApp = await mount([InternalController], deps);
   const openApi = SwaggerModule.createDocument(publicApp, new DocumentBuilder().setTitle('ScamTracker').setVersion('1.0.0').build());
   documentReportRoutes(openApi);
+  documentOperations(openApi);
   return { publicApp, internalApp, openApi };
 }
 

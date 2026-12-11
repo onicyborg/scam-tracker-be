@@ -7,6 +7,7 @@ import type { createAccountAuth } from '../auth';
 import type { Pool } from 'pg';
 import { draftInput } from './draft';
 import { ReportError, type ReportActor, type createReports } from './service';
+import type { operationsAccess } from '../operations/access';
 
 const uuid = z.uuid();
 const version = z.number().int().min(1).max(2147483646);
@@ -57,7 +58,8 @@ function input<T>(schema: z.ZodType<T>, value: unknown): T {
   return parsed.data;
 }
 
-export function reportRoutes(origin: string, auth: ReturnType<typeof createAccountAuth>['auth'], vault: Pool, service: ReturnType<typeof createReports>) {
+export function reportRoutes(origin: string, auth: ReturnType<typeof createAccountAuth>['auth'], vault: Pool, service: ReturnType<typeof createReports>,
+  access?: ReturnType<typeof operationsAccess>) {
   const router = Router();
   router.get('/reference/report-categories', (_req, res) => { res.json({ categories, agreement }); });
 
@@ -96,7 +98,12 @@ export function reportRoutes(origin: string, auth: ReturnType<typeof createAccou
     res.json(await service.edit(res.locals.actor, input(uuid, req.params.id), expectedVersion, fields));
   });
   router.post('/reports/:id/submit', async (req, res) => {
-    const body = input(z.object({ expectedVersion: version, agreementVersion: z.string().max(40), response: z.string().trim().min(1).max(4000).optional() }).strict(), req.body);
+    const body = input(z.object({ expectedVersion: version, agreementVersion: z.string().max(40), response: z.string().trim().min(1).max(4000).optional(),
+      turnstile: z.string().max(2048).optional() }).strict(), req.body);
+    if (access) {
+      await access.reserve('report-submit', res.locals.actor.id, 15);
+      await access.verifyTurnstile('report_submit', body.turnstile);
+    }
     res.json(await service.submit(res.locals.actor, input(uuid, req.params.id), body.expectedVersion, body.agreementVersion,
       input(uuid, req.get('Idempotency-Key')), body.response));
   });
@@ -108,7 +115,7 @@ export function reportRoutes(origin: string, auth: ReturnType<typeof createAccou
     const { reportId, mime, size } = input(z.object({ reportId: uuid, mime: z.enum(evidenceMime), size: z.number().int().min(1).max(evidenceMaxBytes) }).strict(), req.body);
     res.status(201).json(await service.intent(res.locals.actor, reportId, mime, size));
   });
-  router.post('/evidence/:id/complete', async (req, res) => { res.json(await service.complete(res.locals.actor, input(uuid, req.params.id))); });
+  router.post('/evidence/:id/complete', async (req, res) => { res.json(await service.complete(res.locals.actor, input(uuid, req.params.id), res.locals.requestId)); });
   router.get('/evidence/:id/status', async (req, res) => { res.json(await service.status(res.locals.actor, input(uuid, req.params.id))); });
   router.get('/evidence/:id/access', async (req, res) => { res.json(await service.access(res.locals.actor, input(uuid, req.params.id))); });
 
@@ -130,9 +137,13 @@ export function reportRoutes(origin: string, auth: ReturnType<typeof createAccou
   router.get('/admin/evidence/:id/preview', moderator, async (req, res) => {
     res.json(await service.preview(res.locals.moderator, input(uuid, req.params.id)));
   });
+  router.post('/admin/evidence/:id/original', moderator, bodyParser, async (req, res) => {
+    const { reason } = input(z.object({ reason: z.string().trim().min(1).max(1000) }).strict(), req.body);
+    res.json(await service.staffOriginal(res.locals.moderator, input(uuid, req.params.id), res.locals.requestId, reason));
+  });
   router.post('/admin/evidence/:id/redactions', moderator, bodyParser, async (req, res) => {
     const body = input(z.object({ rectangles }).strict(), req.body);
-    res.status(202).json(await service.startRedaction(res.locals.moderator, input(uuid, req.params.id), body.rectangles));
+    res.status(202).json(await service.startRedaction(res.locals.moderator, input(uuid, req.params.id), body.rectangles, res.locals.requestId));
   });
   router.get('/admin/evidence/:id/redactions/:redactionId', moderator, async (req, res) => {
     res.json(await service.redaction(res.locals.moderator, input(uuid, req.params.id), input(uuid, req.params.redactionId)));

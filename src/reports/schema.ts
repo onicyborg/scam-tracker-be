@@ -28,6 +28,8 @@ export const reportEvidence = pgTable('report_evidence', {
   id: id(),
   publicId: uuid('public_id').defaultRandom().notNull().unique(),
   reportId: uuid('report_id').notNull().references(() => reports.id),
+  disputeId: uuid('dispute_id'),
+  disputeParty: text('dispute_party'),
   mime: text().notNull(),
   size: integer().notNull(),
   state: evidenceStatus().notNull().default('AWAITING_UPLOAD'),
@@ -38,7 +40,7 @@ export const reportEvidence = pgTable('report_evidence', {
   originalKey: text('original_key'),
   derivativeKey: text('derivative_key'),
   reason: text(),
-}, table => [index('report_evidence_report').on(table.reportId)]);
+}, table => [index('report_evidence_report').on(table.reportId), index('report_evidence_dispute').on(table.disputeId, table.disputeParty)]);
 
 export const reportEvents = pgTable('report_events', {
   id: id(),
@@ -65,6 +67,7 @@ export const reportOutbox = pgTable('report_outbox', {
   topic: text().notNull(),
   resourceId: uuid('resource_id').notNull(),
   version: integer().notNull(),
+  requestId: uuid('request_id'),
   publishedAt: dates('published_at'),
   createdAt: dates('created_at').notNull().defaultNow(),
 }, table => [uniqueIndex('report_outbox_event').on(table.topic, table.resourceId, table.version),

@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { and, count, desc, eq, sql } from 'drizzle-orm';
+import { and, count, desc, eq, isNull, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import type { Pool } from 'pg';
 import type { z } from 'zod';
 import { agreement, categories, evidenceLimit, evidenceMaxFiles, type RedactionRectangle, type ReportFields, type ReportView } from '../../contracts/reports-v1';
 import { checkerIdentifiers, checkerPublications } from '../schema';
+import { initialQuota, type QuotaPolicy } from '../../contracts/operations-v1';
+import { disputes, operationsAudit, quotaPolicies, reportReviews } from '../operations/schema';
 import { draftInput, normalizeTarget } from './draft';
 import { evidenceRedactions, reportContributions, reportEvents, reportEvidence, reportOutbox, reports, reportSubmissions } from './schema';
 import type { ReportStorage } from './storage';
@@ -23,9 +25,12 @@ export function dailyWindow(now: Date) {
   return { day: new Date(day * dayMs).toISOString().slice(0, 10), resetAt: new Date((day + 1) * dayMs - shift).toISOString() };
 }
 
-export function dailyLimit(now: Date, verifiedSince: Date, approvals: number) {
+export function dailyLimit(now: Date, verifiedSince: Date, approvals: number, policy: QuotaPolicy = initialQuota) {
   const age = (now.getTime() - verifiedSince.getTime()) / dayMs;
-  return age >= 60 && approvals >= 5 ? 10 : age >= 14 && approvals >= 1 ? 5 : 2;
+  for (const tier of [policy.trusted, policy.established]) {
+    if (age >= tier.days && approvals >= tier.approvals) return tier.limit;
+  }
+  return policy.base;
 }
 
 function schedule(now: Date) {
@@ -81,7 +86,7 @@ export function createReports(pool: Pool, storage: ReportStorage, lookupKey: Buf
   async function ownedEvidence(owner: string, publicId: string) {
     const [row] = await db.select({ item: reportEvidence, report: reports }).from(reportEvidence)
       .innerJoin(reports, eq(reportEvidence.reportId, reports.id))
-      .where(and(eq(reportEvidence.publicId, publicId), eq(reports.ownerId, owner))).limit(1);
+      .where(and(eq(reportEvidence.publicId, publicId), isNull(reportEvidence.disputeId), eq(reports.ownerId, owner))).limit(1);
     if (!row) throw new ReportError(404, 'EVIDENCE_NOT_FOUND');
     return row;
   }
@@ -91,8 +96,9 @@ export function createReports(pool: Pool, storage: ReportStorage, lookupKey: Buf
       .innerJoin(reports, eq(reportEvidence.reportId, reports.id)).where(eq(reportEvidence.publicId, publicId)).limit(1);
     if (!entry || entry.report.ownerId === actorId || !entry.report.firstSubmittedAt || entry.report.state === 'RETRACTED'
       || entry.item.state !== 'CLEAN') throw new ReportError(404, 'EVIDENCE_NOT_FOUND');
-    if (!entry.item.derivativeKey) throw new ReportError(422, 'PDF_SUMMARY_ONLY');
-    return { ...entry, derivativeKey: entry.item.derivativeKey };
+    if (entry.item.disputeId && (await query.select().from(disputes).where(and(eq(disputes.id, entry.item.disputeId),
+      eq(disputes.claimant, actorId)))).length) throw new ReportError(404, 'EVIDENCE_NOT_FOUND');
+    return entry;
   }
 
   function fieldsFor(input: z.infer<typeof draftInput>, previous?: typeof reports.$inferSelect) {
@@ -122,8 +128,11 @@ export function createReports(pool: Pool, storage: ReportStorage, lookupKey: Buf
     },
     async read(actor: ReportActor, id: string) {
       const row = await owned(db, actor.id, id);
-      const evidence = await db.select().from(reportEvidence).where(eq(reportEvidence.reportId, row.id));
-      return { ...view(row), evidence: evidence.map(evidenceView) };
+      const evidence = await db.select().from(reportEvidence).where(and(eq(reportEvidence.reportId, row.id), isNull(reportEvidence.disputeId)));
+      const requests = row.state === 'NEEDS_EVIDENCE' ? await db.select({ reason: reportReviews.reason }).from(reportReviews)
+        .where(and(eq(reportReviews.reportId, row.id), eq(reportReviews.decision, 'REQUEST_EVIDENCE')))
+        .orderBy(desc(reportReviews.reportVersion)).limit(1) : [];
+      return { ...view(row), evidence: evidence.map(evidenceView), reviewRequest: requests[0]?.reason };
     },
     async create(actor: ReportActor, input: z.infer<typeof draftInput>) {
       requireL2(actor);
@@ -158,17 +167,30 @@ export function createReports(pool: Pool, storage: ReportStorage, lookupKey: Buf
         if (!editStates.has(row.state)) throw new ReportError(409, 'REPORT_LOCKED');
         if (agreementVersion !== agreement.version) throw new ReportError(422, 'AGREEMENT_REQUIRED');
         const evidence = await tx.select({ id: reportEvidence.id }).from(reportEvidence)
-          .where(and(eq(reportEvidence.reportId, row.id), eq(reportEvidence.state, 'CLEAN')));
+          .where(and(eq(reportEvidence.reportId, row.id), isNull(reportEvidence.disputeId), eq(reportEvidence.state, 'CLEAN')));
         checkFields(row.fields, evidence.length > 0);
+        if (row.state === 'NEEDS_EVIDENCE' && !response) {
+          const [priorSubmission] = await tx.select({ details: reportEvents.details }).from(reportEvents).where(and(
+            eq(reportEvents.reportId, row.id), eq(reportEvents.action, 'SUBMITTED'))).orderBy(desc(reportEvents.version)).limit(1);
+          const priorEvidence = Array.isArray(priorSubmission?.details.evidence) ? priorSubmission.details.evidence : [];
+          if (evidence.every(item => priorEvidence.includes(item.id))) throw new ReportError(422, 'REPORT_INCOMPLETE', {
+            fieldErrors: { evidence: 'Tambahkan bukti baru yang lolos pemindaian atau isi tanggapan untuk moderator.' },
+          });
+        }
         if (!row.fields.target || !row.targetDigest) throw new ReportError(422, 'INVALID_TARGET');
 
         const now = clock();
         const [contribution] = await tx.select().from(reportContributions).where(eq(reportContributions.ownerId, actor.id));
         if (contribution?.suspendedUntil && contribution.suspendedUntil > now) throw new ReportError(403, 'CONTRIBUTION_SUSPENDED');
         const [approvals] = await tx.select({ total: count() }).from(reports)
-          .where(and(eq(reports.ownerId, actor.id), eq(reports.state, 'APPROVED')));
+          .where(and(eq(reports.ownerId, actor.id), sql`(exists (select 1 from public.checker_publications p
+            where p.report_id=${reports.id} and p.state='APPROVED') or (${reports.state}='APPROVED'
+            and not exists (select 1 from public.checker_publications p where p.report_id=${reports.id})))`));
         const override = contribution?.overrideUntil && contribution.overrideUntil > now ? contribution.overrideLimit : null;
-        const limit = override ?? dailyLimit(now, verifiedSince, approvals.total);
+        const [config] = await tx.select().from(quotaPolicies).orderBy(desc(quotaPolicies.version)).limit(1);
+        const policy = config?.policy ?? initialQuota;
+        const accountLimit = override ?? dailyLimit(now, verifiedSince, approvals.total, policy);
+        const limit = policy.backlog && new Date(policy.backlog.until) > now ? Math.min(accountLimit, policy.backlog.limit) : accountLimit;
         const { day, resetAt } = dailyWindow(now);
         const [usage] = await tx.select({ total: count() }).from(reportSubmissions)
           .where(and(eq(reportSubmissions.ownerId, actor.id), eq(reportSubmissions.day, day)));
@@ -207,7 +229,7 @@ export function createReports(pool: Pool, storage: ReportStorage, lookupKey: Buf
         if (!editStates.has(row.state) && row.state !== 'PENDING_REVIEW') throw new ReportError(409, 'REPORT_LOCKED');
         const now = clock();
         const [uploads] = await tx.select({ total: count() }).from(reportEvidence)
-          .where(and(eq(reportEvidence.reportId, row.id), sql`(${reportEvidence.state} IN ('QUEUED', 'CLEAN') OR (${reportEvidence.state} = 'AWAITING_UPLOAD' AND ${reportEvidence.expiresAt} > ${now.toISOString()}))`));
+          .where(and(eq(reportEvidence.reportId, row.id), isNull(reportEvidence.disputeId), sql`(${reportEvidence.state} IN ('QUEUED', 'CLEAN') OR (${reportEvidence.state} = 'AWAITING_UPLOAD' AND ${reportEvidence.expiresAt} > ${now.toISOString()}))`));
         if (uploads.total >= evidenceMaxFiles) throw new ReportError(422, 'EVIDENCE_LIMIT');
         const [item] = await tx.insert(reportEvidence).values({ reportId: row.id, mime, size,
           quarantineKey: storage.prefix + 'quarantine/' + randomUUID(), expiresAt: new Date(now.getTime() + 5 * 60000) }).returning();
@@ -230,7 +252,7 @@ export function createReports(pool: Pool, storage: ReportStorage, lookupKey: Buf
       if (!updated) throw new ReportError(409, 'EVIDENCE_EXPIRED');
       return evidenceView(updated);
     },
-    async complete(actor: ReportActor, evidenceId: string) {
+    async complete(actor: ReportActor, evidenceId: string, requestId?: string) {
       requireL2(actor);
       const { item, report } = await ownedEvidence(actor.id, evidenceId);
       return db.transaction(async tx => {
@@ -241,7 +263,7 @@ export function createReports(pool: Pool, storage: ReportStorage, lookupKey: Buf
         const now = clock();
         if (fresh.expiresAt <= now || !fresh.receivedAt || !fresh.sha256) throw new ReportError(409, 'EVIDENCE_NOT_READY');
         const [updated] = await tx.update(reportEvidence).set({ state: 'QUEUED' }).where(eq(reportEvidence.id, item.id)).returning();
-        await tx.insert(reportOutbox).values({ topic: 'EVIDENCE_SCAN', resourceId: item.id, version: 1 });
+        await tx.insert(reportOutbox).values({ topic: 'EVIDENCE_SCAN', resourceId: item.id, version: 1, requestId });
         if (owner.state === 'DRAFT') await tx.update(reports).set({ updatedAt: now, ...schedule(now) }).where(eq(reports.id, owner.id));
         return evidenceView(updated);
       });
@@ -250,26 +272,38 @@ export function createReports(pool: Pool, storage: ReportStorage, lookupKey: Buf
       return evidenceView((await ownedEvidence(actor.id, id)).item);
     },
     async preview(actorId: string, evidenceId: string) {
-      const { derivativeKey } = await reviewableEvidence(db, actorId, evidenceId);
-      return { url: await storage.access(derivativeKey), expiresIn: 60 };
+      const { item } = await reviewableEvidence(db, actorId, evidenceId);
+      if (!item.derivativeKey) throw new ReportError(422, 'PDF_SUMMARY_ONLY');
+      return { url: await storage.access(item.derivativeKey, 'inline'), expiresIn: 60 };
     },
-    async startRedaction(actorId: string, evidenceId: string, rectangles: RedactionRectangle[]) {
+    async staffOriginal(actorId: string, evidenceId: string, requestId: string, reason: string) {
+      return db.transaction(async tx => {
+        const { item, report } = await reviewableEvidence(tx, actorId, evidenceId);
+        if (!item.originalKey) throw new ReportError(404, 'EVIDENCE_NOT_FOUND');
+        await tx.insert(operationsAudit).values({ actorId, action: 'PRIVATE_EVIDENCE_VIEWED', subject: report.publicId,
+          reason, requestId, details: { evidenceId: item.publicId, version: report.version } });
+        return { url: await storage.access(item.originalKey), expiresIn: 60 };
+      });
+    },
+    async startRedaction(actorId: string, evidenceId: string, rectangles: RedactionRectangle[], requestId?: string) {
       return db.transaction(async tx => {
         const entry = await reviewableEvidence(tx, actorId, evidenceId);
+        if (!entry.item.derivativeKey) throw new ReportError(422, 'PDF_SUMMARY_ONLY');
         const [redaction] = await tx.insert(evidenceRedactions).values({ actorId, evidenceId: entry.item.id, rectangles }).returning();
-        await tx.insert(reportOutbox).values({ topic: 'EVIDENCE_REDACT', resourceId: redaction.id, version: 1 });
+        await tx.insert(reportOutbox).values({ topic: 'EVIDENCE_REDACT', resourceId: redaction.id, version: 1, requestId });
         await tx.insert(reportEvents).values({ reportId: entry.report.id, actorId, action: 'REDACTION_REQUESTED',
           version: entry.report.version, details: { redactionId: redaction.id } });
         return { id: redaction.publicId, status: redaction.state };
       });
     },
     async redaction(actorId: string, evidenceId: string, id: string) {
+      await reviewableEvidence(db, actorId, evidenceId);
       const [entry] = await db.select({ item: evidenceRedactions, report: reports }).from(evidenceRedactions)
         .innerJoin(reportEvidence, eq(evidenceRedactions.evidenceId, reportEvidence.id))
         .innerJoin(reports, eq(reportEvidence.reportId, reports.id))
         .where(and(eq(evidenceRedactions.publicId, id), eq(reportEvidence.publicId, evidenceId))).limit(1);
       if (!entry || entry.report.ownerId === actorId || entry.report.state === 'RETRACTED') throw new ReportError(404, 'EVIDENCE_NOT_FOUND');
-      const url = entry.item.state === 'READY' && entry.item.objectKey ? await storage.access(entry.item.objectKey) : undefined;
+      const url = entry.item.state === 'READY' && entry.item.objectKey ? await storage.access(entry.item.objectKey, 'inline') : undefined;
       return { status: entry.item.state, url, expiresIn: url ? 60 : undefined };
     },
     async access(actor: ReportActor, id: string) {

@@ -39,3 +39,9 @@ Apply the application and vault migrations before setting `REPORTS_ENABLED=true`
 Upload intents expire after five minutes. The API accepts a bounded PUT at the authenticated, same-origin URL returned with the intent, then writes to a private conditional R2 key. The owner requests completion before scanning. Clean originals and moderator redactions are delivered as authorized attachment links with a 60-second expiry. PDF originals stay private and remain eligible for a safe summary during moderation.
 
 For backend integration tests, use a disposable PostgreSQL database, apply both migrations, build, and run `REPORT_TEST_DATABASE_URL=… node --test test/reports/*.test.mjs`. Reports record the draft expiry and reminder timestamps. Phase 04 owns reminder delivery, legal-hold workflows and public publication approval.
+
+## Moderation and operations
+
+Apply the application migrations and `deploy/operations-grants.sql` before enabling `OPERATIONS_ENABLED=true` with reports enabled. Assign staff roles through the authorized vault operator. Review requires a verified account, MFA, and the moderator or super-admin role. Audit, privacy decisions, contribution settings, and holds require a super admin.
+
+Configure `TURNSTILE_SECRET_KEY` with the frontend site key in environments using Turnstile. The API checks the hostname and action when verifying tokens. Run operations integration tests with `REPORT_TEST_DATABASE_URL` and `CHECKER_TEST_REDIS_URL` pointed at disposable services. The draft retention worker is separately enabled with `DRAFT_RETENTION_ENABLED=true` and the restricted evidence role. Submitted-report retention can be evaluated with a versioned test policy. Production retention durations and deletion require an approved policy.
