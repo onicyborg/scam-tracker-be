@@ -18,22 +18,31 @@ export function operationsAccess(redis: Redis, key: Buffer, origin: string, send
   async function verifyTurnstile(action: string, token?: string) {
     if (!turnstile) return;
     if (!token) throw new ReportError(422, 'CHALLENGE_REQUIRED');
-    const result = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-      method: 'POST', body: new URLSearchParams({ secret: turnstile, response: token }),
-      signal: AbortSignal.timeout(5000), redirect: 'error',
-    });
-    if (!result.ok) throw new ReportError(503, 'CHALLENGE_UNAVAILABLE');
-    const verdict = await result.json() as { success?: boolean; hostname?: string; action?: string };
-    if (!verdict.success || verdict.hostname !== new URL(origin).hostname || verdict.action !== action) {
+    let verdict: { success?: boolean; hostname?: string; action?: string } | null;
+    try {
+      const result = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+        method: 'POST', body: new URLSearchParams({ secret: turnstile, response: token }),
+        signal: AbortSignal.timeout(5000), redirect: 'error',
+      });
+      if (!result.ok) throw new Error('Siteverify response unavailable');
+      verdict = await result.json();
+    } catch {
+      throw new ReportError(503, 'CHALLENGE_UNAVAILABLE');
+    }
+    if (!verdict?.success || verdict.hostname !== new URL(origin).hostname || verdict.action !== action) {
       throw new ReportError(422, 'CHALLENGE_REQUIRED');
     }
   }
   return {
     verifyTurnstile,
     async reserve(scope: string, value: string, maximum: number) {
-      if (await redis.eval(reserveScript, 1, 'operations:' + scope + ':' + keyed(value), maximum) !== 1) {
-        throw new ReportError(429, 'RATE_LIMITED');
+      let allowed;
+      try {
+        allowed = await redis.eval(reserveScript, 1, 'operations:' + scope + ':' + keyed(value), maximum);
+      } catch {
+        throw new ReportError(503, 'RATE_LIMIT_UNAVAILABLE');
       }
+      if (allowed !== 1) throw new ReportError(429, 'RATE_LIMITED');
     },
     async challenge(email: string, publication: string) {
       const address = email.trim().toLowerCase();

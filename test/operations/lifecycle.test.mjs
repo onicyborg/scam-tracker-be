@@ -111,30 +111,56 @@ test('moderation publication, independent sources, guest disputes, and retention
     snapshot=(await lookup()).body;
     assert.equal(snapshot.hasActiveDispute,true);
     assert.equal(snapshot.approvedReportCount,3);
-    const decide = (expectedVersion,decision) => authz(api.post('/api/v1/admin/disputes/'+id+'/decision'),staff)
-      .send({expectedVersion,decision,reason:'Synthetic review justification',claimantSummary:'Claimant-only note',reporterSummary:'Reporter-only note'});
+    const decide = (expectedVersion,decision,extra) => authz(api.post('/api/v1/admin/disputes/'+id+'/decision'),staff)
+      .send({expectedVersion,decision,reason:'Synthetic review justification',claimantSummary:'Claimant-only note',reporterSummary:'Reporter-only note',...extra});
     await decide(1,'UPHOLD_OWNERSHIP').expect(422);
+    const beforeRequest = Date.now();
     const followup = await decide(1,'REQUEST_REPORTER').expect(200);
-    assert(Date.parse(followup.body.deadline)-Date.now()>6*86400000);
+    const deadline = Date.parse(followup.body.deadline);
+    assert(deadline >= beforeRequest + 7 * 86400000);
+    assert(deadline <= Date.now() + 7 * 86400000);
     const reporter = await authz(api.get('/api/v1/disputes/'+id),owner).expect(200);
     assert.equal(reporter.body.summary,'Reporter-only note');
     assert.equal((await guest.get('/api/v1/disputes/'+id).expect(200)).body.summary,'Claimant-only note');
     const {rows:[disputeEvidence]}=await pool.query("update report_evidence set state='CLEAN' where public_id=$1 returning id",[evidenceIntent.id]);
     const {rows:[shared]}=await pool.query("insert into evidence_redactions(id,evidence_id,actor_id,rectangles,state,object_key) values($1,$2,$3,'[]','READY','shared-copy-fixture') returning public_id",
       [randomUUID(),disputeEvidence.id,staff]);
-    await authz(api.post('/api/v1/admin/disputes/'+id+'/decision'),staff).send({expectedVersion:2,decision:'REQUEST_REPORTER',reason:'Confirm scoped copy',
-      claimantSummary:'Claimant-only note',reporterSummary:'Reporter-only note',sharedCopy:shared.public_id}).expect(200);
+    await decide(2,'REQUEST_CLAIMANT',{sharedCopy:shared.public_id}).expect(422);
+    await decide(2,'REQUEST_REPORTER',{sharedCopy:shared.public_id}).expect(200);
     assert.equal((await authz(api.get('/api/v1/disputes/'+id+'/shared-copy'),owner).expect(200)).body.expiresIn,60);
     await guest.get('/api/v1/disputes/'+id+'/shared-copy').expect(404);
     await authz(api.get('/api/v1/disputes/'+id+'/shared-copy'),other).expect(404);
-    await decide(3,'RESTRICT').expect(200);
+    const reporterEvidence = (await authz(api.post('/api/v1/disputes/'+id+'/evidence'),owner)
+      .send({mime,size:uploadBytes.length}).expect(201)).body;
+    const {rows:[reporterProof]} = await pool.query("update report_evidence set state='CLEAN' where public_id=$1 returning id",[reporterEvidence.id]);
+    const {rows:[reporterCopy]} = await pool.query("insert into evidence_redactions(id,evidence_id,actor_id,rectangles,state,object_key) values($1,$2,$3,'[]','READY','reporter-copy-fixture') returning public_id",
+      [randomUUID(),reporterProof.id,staff]);
+    await decide(3,'REQUEST_CLAIMANT',{sharedCopy:reporterCopy.public_id}).expect(200);
+    assert.equal((await guest.get('/api/v1/disputes/'+id+'/shared-copy').expect(200)).body.expiresIn,60);
+    await authz(api.get('/api/v1/disputes/'+id+'/shared-copy'),other).expect(404);
+
+    await decide(4,'REQUEST_REPORTER').expect(200);
+    await pool.query("update disputes set reporter_deadline=now()-interval '1 day' where public_id=$1",[id]);
+    assert.equal((await guest.get('/api/v1/disputes/'+id).expect(200)).body.state,'AWAITING_REPORTER');
+    assert.equal((await lookup()).body.hasActiveDispute,true);
+    await decide(5,'RESTRICT').expect(200);
     assert.equal((await lookup()).body.approvedReportCount,2);
     await authz(api.post('/api/v1/admin/disputes/'+id+'/decision'),owner)
-      .send({expectedVersion:4,decision:'RESTORE',reason:'Conflict',claimantSummary:'Synthetic',reporterSummary:'Synthetic'}).expect(404);
-    await decide(4,'RESTORE').expect(200);
+      .send({expectedVersion:6,decision:'RESTORE',reason:'Conflict',claimantSummary:'Synthetic',reporterSummary:'Synthetic'}).expect(404);
+    await decide(6,'RESTORE').expect(200);
     assert.equal((await lookup()).body.approvedReportCount,3);
-    await decide(5,'DISMISS').expect(200);
+    await decide(7,'UPHOLD_OWNERSHIP',{ownershipEvidence:reporterEvidence.id}).expect(422);
+    const final = await decide(7,'UPHOLD_OWNERSHIP',{ownershipEvidence:evidenceIntent.id}).expect(200);
+    assert.equal(final.body.state,'RESOLVED');
     assert.equal((await lookup()).body.hasActiveDispute,false);
+    assert.equal((await lookup()).body.approvedReportCount,2);
+    assert.equal((await pool.query("select actor_id from operations_audit where subject=$1 and action='DISPUTE_UPHOLD_OWNERSHIP'",[id])).rows[0]?.actor_id,staff);
+    await decide(8,'DISMISS').expect(409);
+
+    const suspended = randomUUID();
+    await pool.query("insert into report_contributions(owner_id,suspended_until) values($1,now()+interval '1 day')",[suspended]);
+    await authz(api.post('/api/v1/disputes'),suspended)
+      .send({publication,relationship:'OTHER',reason:'Synthetic dispute by a suspended member'}).expect(201);
 
     const imageReport = await prepare(randomUUID(),'d'.repeat(64));
     const {rows:[image]}=await pool.query("update report_evidence set mime='image/png' where public_id=$1 returning id",[imageReport.evidence]);
@@ -157,6 +183,14 @@ test('moderation publication, independent sources, guest disputes, and retention
     assert(!(await lookup()).body.publications.includes(projection.public_id));
     assert.equal((await api.post('/api/v1/checks/bank').send({bankCode:'bca',accountNumber:changedNumber}).expect(200)).body.status,'REPORTED');
     await api.get(evidencePath+'/'+copy.public_id).expect(404);
+    const official = await prepare(randomUUID(),'e'.repeat(64));
+    const officialChecklist = { ...checks(official,'official-source'), officialReference:'https://authority.example.invalid/case' };
+    await review(official,1,'APPROVE',officialChecklist).expect(422);
+    assert.notEqual((await lookup()).body.status,'OFFICIAL_CONFIRMATION');
+    await review(official,1,'APPROVE',{...officialChecklist,officialScope:'PAYMENT_IDENTIFIER'}).expect(200);
+    assert.equal((await lookup()).body.status,'OFFICIAL_CONFIRMATION');
+    await review(official,2,'RESTRICT').expect(200);
+    assert.notEqual((await lookup()).body.status,'OFFICIAL_CONFIRMATION');
     await authz(api.get('/api/v1/admin/operations/quota'),staff).expect(403);
     const existing = (await authz(api.get('/api/v1/admin/operations/quota'),admin).expect(200)).body;
     await authz(api.patch('/api/v1/admin/operations/quota'),admin).send({expectedVersion:existing.version,reason:'Synthetic backlog test',
@@ -206,4 +240,13 @@ test('Turnstile verifies the expected action and hostname and fails closed on ou
   await assert.rejects(access.verifyTurnstile('report_submit'),{code:'CHALLENGE_REQUIRED'});
   validation.mock.mockImplementation(async()=>new Response('',{status:503}));
   await assert.rejects(access.verifyTurnstile('report_submit','fixture-token'),{code:'CHALLENGE_UNAVAILABLE'});
+  validation.mock.mockImplementation(async()=>{ throw new TypeError('Network unavailable'); });
+  await assert.rejects(access.verifyTurnstile('report_submit','fixture-token'),{code:'CHALLENGE_UNAVAILABLE'});
+  validation.mock.mockImplementation(async()=>new Response('invalid JSON'));
+  await assert.rejects(access.verifyTurnstile('report_submit','fixture-token'),{code:'CHALLENGE_UNAVAILABLE'});
+});
+
+test('operation rate limits fail closed if Redis is unavailable', async () => {
+  const access = operationsAccess({ async eval() { throw new Error('Redis unavailable'); } },randomBytes(32),origin,async()=>{});
+  await assert.rejects(access.reserve('staff','synthetic-account',30),{code:'RATE_LIMIT_UNAVAILABLE'});
 });

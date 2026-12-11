@@ -7,6 +7,7 @@ import { createAccountAuth } from '../../dist/src/auth.js';
 import { createApps } from '../../dist/src/app.js';
 import { createReports, dailyWindow, dailyLimit } from '../../dist/src/reports/service.js';
 import { reportRoutes } from '../../dist/src/reports/routes.js';
+import { createReviews } from '../../dist/src/operations/reviews.js';
 
 const databaseUrl = process.env.REPORT_TEST_DATABASE_URL;
 const origin = 'http://127.0.0.1:3000';
@@ -93,6 +94,15 @@ test('private reports, evidence ownership, transactional quota and replay', { sk
     const preliminary=await api.get('/api/v1/reports/'+draft.id).set('Cookie',actor.cookie).expect(200);
     assert.equal(preliminary.body.fields.chronology,'draft parsial');
     assert.equal(preliminary.body.version,1);
+    const editTime = new Date(now.getTime() + 86400000);
+    const initialTime = now;
+    now = editTime;
+    const edited = await api.patch('/api/v1/reports/'+draft.id).set('Origin',origin).set('Cookie',actor.cookie)
+      .send({expectedVersion:1,fields:{chronology:'Draft sintetis diperbarui'}}).expect(200);
+    now = initialTime;
+    assert.equal(Date.parse(edited.body.expiresAt), editTime.getTime() + 90 * 86400000);
+    const {rows:[draftSchedule]} = await pool.query('select remind_at from reports where public_id=$1',[draft.id]);
+    assert.equal(draftSchedule.remind_at.getTime(), editTime.getTime() + 83 * 86400000);
     const unavailable = await post('/api/v1/evidence/uploads',actor.cookie).send({reportId:draft.id,mime:'image/png',size:3}).expect(201);
     storageAvailable = false;
     await api.put(unavailable.body.uploadUrl).set('Origin',origin).set('Cookie',actor.cookie)
@@ -140,10 +150,23 @@ test('private reports, evidence ownership, transactional quota and replay', { sk
     now=new Date('2026-12-12T17:00:00Z');
     assert.deepEqual((await submit(actor,report.id,key).expect(200)).body,first.body);
     await submit(actor,report.id,key,2).expect(409);
-    await pool.query(`INSERT INTO checker_publications(id, identifier_id, report_id, state, summary, reviewed_at)
-      SELECT $1, i.id, r.id, 'APPROVED', 'Synthetic public summary', now()
-      FROM reports r JOIN checker_identifiers i ON i.digest=r.target_digest WHERE r.public_id=$2`, [randomUUID(),report.id]);
-    await post('/api/v1/reports/'+report.id+'/withdraw',actor.cookie).send({expectedVersion:2,reason:'fixture withdrawal'}).expect(200);
+    const staff = { id: randomUUID(), requestId: randomUUID(), role: 'MODERATOR' };
+    const {rows:[redaction]} = await pool.query(`
+      insert into evidence_redactions(id,evidence_id,actor_id,rectangles,state,object_key)
+      select $1,id,$2,'[]','READY','public-redaction-fixture' from report_evidence where public_id=$3
+      returning public_id`, [randomUUID(),staff.id,item]);
+    const approval = await createReviews(pool).decide(staff, report.id, {
+      expectedVersion:2, decision:'APPROVE', reason:'Synthetic publication review',
+      checklist:{ targetEvidence:[item], fraudEvidence:[item], redactionChecked:true,
+        redactions:[redaction.public_id], sourceGroup:'synthetic-report-workflow', sourceRationale:'Synthetic independent source' },
+    });
+    assert.equal(approval.state,'APPROVED');
+    const approvedProjection = await pool.query(`
+      select p.state, s.agreement_version from checker_publications p
+      join reports r on r.id=p.report_id join report_submissions s on s.owner_id=r.owner_id and s.key=$2
+      where r.public_id=$1`,[report.id,key]);
+    assert.deepEqual(approvedProjection.rows,[{ state:'APPROVED', agreement_version:'report-v1' }]);
+    await post('/api/v1/reports/'+report.id+'/withdraw',actor.cookie).send({expectedVersion:approval.version,reason:'fixture withdrawal'}).expect(200);
     await api.get('/api/v1/evidence/'+item+'/access').set('Cookie',actor.cookie).expect(404);
     const publication = await pool.query('SELECT p.state FROM checker_publications p JOIN reports r ON p.report_id=r.id WHERE r.public_id=$1', [report.id]);
     assert.equal(publication.rows[0].state, 'WITHDRAWN');
@@ -179,6 +202,17 @@ test('private reports, evidence ownership, transactional quota and replay', { sk
       [actor.user,new Date(now.getTime()+60000)]);
     await sendDraft(200);
     now=new Date(now.getTime()+60000);
+    await sendDraft(429);
+
+    await setApproval('APPROVED');
+    const { initialQuota } = await import('../../dist/contracts/operations-v1.js');
+    const backlogExpiry = new Date(now.getTime() + 60000);
+    await pool.query(`insert into quota_policies(version, policy)
+      select coalesce(max(version), 0) + 1, $1 from quota_policies`,
+    [{ ...initialQuota, backlog: { limit: 7, until: backlogExpiry.toISOString() } }]);
+    await sendDraft(429);
+    now = backlogExpiry;
+    for (let used = 0; used < 3; used++) await sendDraft(200);
     await sendDraft(429);
   } finally {
     await Promise.all([publicApp.close(), internalApp.close(), pool.end()]);

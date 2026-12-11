@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { boolean, index, integer, uniqueIndex, pgSchema, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 const spike = pgSchema('identity_vault');
@@ -69,6 +70,15 @@ export const twoFactor = spike.table('two_factors', {
 export const staffRole = spike.table('staff_roles', {
   userId: uuid('user_id').primaryKey().references(() => user.id, { onDelete: 'cascade' }),
   role: text().notNull(),
+});
+
+export const staffRoleAudit = spike.table('staff_role_audit', {
+  id: uuid().primaryKey().default(sql`uuidv7()`),
+  userId: uuid('user_id').notNull(),
+  databaseActor: text('database_actor').notNull(),
+  previousRole: text('previous_role'),
+  nextRole: text('next_role'),
+  createdAt: createdAt(),
 });
 
 export const identityAudit = spike.table('identity_access_logs', {
