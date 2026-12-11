@@ -20,6 +20,16 @@ const errorStatuses: Partial<Record<CheckerResult['status'], number>> = {
   SERVICE_UNAVAILABLE: 503,
   RATE_LIMITED: 429,
 };
+const errorMessages = {
+  INVALID_INPUT: 'Input pengecekan tidak valid.',
+  UNSUPPORTED_QR: 'Kode QR tidak didukung.',
+  SERVICE_UNAVAILABLE: 'Layanan pengecekan sedang tidak tersedia.',
+  RATE_LIMITED: 'Batas pengecekan tercapai.',
+} as const;
+
+export function sendCheckerError(response: Response, status: number, code: keyof typeof errorMessages) {
+  response.status(status).json({ status: code, code, message: errorMessages[code], requestId: response.locals.requestId });
+}
 const field = { type: 'string' as const, minLength: 1, maxLength: 32 };
 const numberBody = (key: string) => ({
   schema: {
@@ -119,6 +129,11 @@ export class CheckerController {
     } catch {
       result = { status: 'SERVICE_UNAVAILABLE' };
     }
-    response.status(errorStatuses[result.status] ?? 200).json(result);
+    if (result.status in errorMessages) {
+      const code = result.status as keyof typeof errorMessages;
+      sendCheckerError(response, errorStatuses[code] ?? 500, code);
+    } else {
+      response.status(200).json(result);
+    }
   }
 }

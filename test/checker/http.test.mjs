@@ -12,6 +12,11 @@ import { qrisCrc } from '../../dist/contracts/qris-v1.js';
 
 const dbUrl = process.env.CHECKER_TEST_DATABASE_URL;
 const redisUrl = process.env.CHECKER_TEST_REDIS_URL;
+const errorCode = code => response => {
+  assert.equal(response.body.status, code);
+  assert.equal(response.body.code, code);
+  assert.equal(response.body.requestId, response.headers['x-request-id']);
+};
 
 test('public checker contract on PostgreSQL, Redis and the application HTTP bootstrap', { skip: !dbUrl || !redisUrl }, async () => {
   const pool = new pg.Pool({ connectionString: dbUrl });
@@ -44,7 +49,7 @@ test('public checker contract on PostgreSQL, Redis and the application HTTP boot
       const value = '001234567' + index;
       rows.push({ id: await insert('BANK', code, value), namespace: code });
       await api.post('/api/v1/checks/bank').send({ bankCode: code, accountNumber: '00-1234 567' + index }).expect(200, { status:'NO_REPORTS_FOUND' });
-      await api.post('/api/v1/checks/bank').send({ bankCode: code, accountNumber: 'invalid' }).expect(422, { status:'INVALID_INPUT' });
+      await api.post('/api/v1/checks/bank').send({ bankCode: code, accountNumber: 'invalid' }).expect(422).expect(errorCode('INVALID_INPUT'));
     }
     const first = rows[0].id;
     const reviewedAt = new Date('2026-12-10T00:00:00Z');
@@ -71,7 +76,7 @@ test('public checker contract on PostgreSQL, Redis and the application HTTP boot
     for (const { code } of catalog.wallets) {
       const response = await api.post('/api/v1/checks/wallet').send({ providerCode:code, accountNumber:'+62 812-3456-7890' }).expect(200);
       assert.equal(response.body.status, code === 'dana' ? 'REPORTED' : 'NO_REPORTS_FOUND');
-      await api.post('/api/v1/checks/wallet').send({ providerCode:code, accountNumber:'0812' }).expect(422, { status:'INVALID_INPUT' });
+      await api.post('/api/v1/checks/wallet').send({ providerCode:code, accountNumber:'0812' }).expect(422).expect(errorCode('INVALID_INPUT'));
     }
     const nmid = 'ID0000000000001';
     const qrisId = await insert('QRIS', 'nmid', nmid);
@@ -82,14 +87,14 @@ test('public checker contract on PostgreSQL, Redis and the application HTTP boot
     await api.post('/api/v1/checks/qris').send({ payload:qr('') }).expect(200, { status:'INSUFFICIENT_IDENTIFIER' });
     const other = '0014ID.CO.QRIS.WWW0215ID0000000000002';
     await api.post('/api/v1/checks/qris').send({ payload:qr('0215' + nmid, '26' + other.length + other) }).expect(200, { status:'AMBIGUOUS_MATCH' });
-    await api.post('/api/v1/checks/qris').send({ payload:'https://example.invalid' }).expect(422, { status:'UNSUPPORTED_QR' });
-    await api.post('/api/v1/checks/qris').send({ payload:'X'.repeat(5000) }).expect(413, { status:'INVALID_INPUT' });
-    await api.post('/api/v1/checks/bank').set('Content-Type','application/json').send('{').expect(400, { status:'INVALID_INPUT' });
+    await api.post('/api/v1/checks/qris').send({ payload:'https://example.invalid' }).expect(422).expect(errorCode('UNSUPPORTED_QR'));
+    await api.post('/api/v1/checks/qris').send({ payload:'X'.repeat(5000) }).expect(413).expect(errorCode('INVALID_INPUT'));
+    await api.post('/api/v1/checks/bank').set('Content-Type','application/json').send('{').expect(400).expect(errorCode('INVALID_INPUT'));
     const another = await insert('BANK', 'bca', '0012345671', true);
     await db.insert(checkerPublications).values({ identifierId:another, state:'APPROVED', summary:'Conflict fixture', reviewedAt });
     await api.post('/api/v1/checks/bank').send({ bankCode:'bca', accountNumber:'0012345671' }).expect(200, { status:'AMBIGUOUS_MATCH' });
     redis.disconnect();
-    await api.post('/api/v1/checks/bank').send({ bankCode:'bca', accountNumber:'0012345670' }).expect(503, { status:'SERVICE_UNAVAILABLE' });
+    await api.post('/api/v1/checks/bank').send({ bankCode:'bca', accountNumber:'0012345670' }).expect(503).expect(errorCode('SERVICE_UNAVAILABLE'));
 
     const limiterRedis = new Redis(redisUrl);
     try {
@@ -100,7 +105,7 @@ test('public checker contract on PostgreSQL, Redis and the application HTTP boot
       checker.reserve = limited.reserve;
       await api.post('/api/v1/checks/bank').send({ bankCode:'bca', accountNumber:'0012345670' }).expect(200);
       await api.post('/api/v1/checks/bank').send({ bankCode:'bca', accountNumber:'0012345670' })
-        .expect(429, { status:'RATE_LIMITED' }).expect('Retry-After', /^[0-9]+$/);
+        .expect(429).expect(errorCode('RATE_LIMITED')).expect('Retry-After', /^[0-9]+$/);
     } finally {
       limiterRedis.disconnect();
     }

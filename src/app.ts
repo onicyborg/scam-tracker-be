@@ -10,7 +10,7 @@ import pino from 'pino';
 import { z } from 'zod';
 import echo from '../contracts/echo-v1.json';
 import contract from '../contracts/smoke-v1.json';
-import { CheckerController, checkerDependency } from './checker/controller';
+import { CheckerController, checkerDependency, sendCheckerError } from './checker/controller';
 import type { Checker } from './checker/service';
 
 export interface Dependencies {
@@ -87,7 +87,7 @@ export async function createApps(deps: Dependencies, authHandler?: RequestHandle
   const rejectBody: ErrorRequestHandler = (error, _req, res, _next) => {
     // Express requires four arguments to recognize error middleware.
     void _next;
-    res.status(error.status === 413 ? 413 : 400).json({ status: 'INVALID_INPUT' });
+    sendCheckerError(res, error.status === 413 ? 413 : 400, 'INVALID_INPUT');
   };
   publicApp.use('/api/v1/checks', (_req: Request, res: Response, next: NextFunction) => {
     res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' });
