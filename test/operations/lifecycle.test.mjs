@@ -60,8 +60,17 @@ test('moderation publication, independent sources, guest disputes, and retention
     await api.get('/api/v1/admin/reports').expect(401);
     await authz(api.get('/api/v1/admin/reports'),other).expect(403);
     await authz(api.get('/api/v1/admin/reports/'+first.publicId),owner).expect(404);
-    await review(first,1,'APPROVE').expect(422);
-    await review(first,1,'APPROVE',{...checks(first,'source-one'),fraudEvidence:[randomUUID()]}).expect(422);
+    const missingChecklist = await review(first,1,'APPROVE').expect(422);
+    assert.deepEqual(Object.keys(missingChecklist.body.fieldErrors).sort(), ['checklist.fraudEvidence', 'checklist.redactionChecked',
+      'checklist.sourceGroup', 'checklist.sourceRationale', 'checklist.targetEvidence']);
+    const invalidProof = await review(first,1,'APPROVE',{...checks(first,'source-one'),fraudEvidence:[randomUUID()]}).expect(422);
+    assert.deepEqual(Object.keys(invalidProof.body.fieldErrors), ['checklist.fraudEvidence']);
+    const malformedChecklist = await authz(api.post('/api/v1/admin/reports/'+first.publicId+'/review'),staff)
+      .send({expectedVersion:1,decision:'APPROVE',reason:'',checklist:{targetEvidence:[],fraudEvidence:[],redactions:[],
+        redactionChecked:false,officialReference:'https://example.invalid/source'}}).expect(422);
+    assert(malformedChecklist.body.fieldErrors.reason);
+    assert(malformedChecklist.body.fieldErrors['checklist.officialScope']);
+    assert(malformedChecklist.body.fieldErrors['checklist.redactionChecked']);
     assert.equal((await lookup()).body.status,'NO_REPORTS_FOUND');
     const transferOnly = await prepare(randomUUID(),'7'.repeat(64));
     await review(transferOnly,1,'APPROVE',{...checks(transferOnly,'transfer-only'),fraudEvidence:[]}).expect(422);
@@ -131,7 +140,8 @@ test('moderation publication, independent sources, guest disputes, and retention
     const {rows:[image]}=await pool.query("update report_evidence set mime='image/png' where public_id=$1 returning id",[imageReport.evidence]);
     const {rows:[copy]}=await pool.query("insert into evidence_redactions(id,evidence_id,actor_id,rectangles,state,object_key) values($1,$2,$3,'[]','READY','private-redacted-fixture') returning public_id",
       [randomUUID(),image.id,staff]);
-    await review(imageReport,1,'APPROVE',checks(imageReport,'image-source')).expect(422);
+    const missingRedaction = await review(imageReport,1,'APPROVE',checks(imageReport,'image-source')).expect(422);
+    assert(missingRedaction.body.fieldErrors['checklist.redactions.' + imageReport.evidence]);
     await review(imageReport,1,'APPROVE',{...checks(imageReport,'image-source'),redactions:[copy.public_id]}).expect(200);
     const {rows:[projection]}=await pool.query("select public_id from checker_publications where report_id=$1 and state='APPROVED'",[imageReport.id]);
     const evidencePath='/api/v1/publications/'+projection.public_id+'/evidence';

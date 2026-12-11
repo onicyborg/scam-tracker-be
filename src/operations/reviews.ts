@@ -105,7 +105,8 @@ export function createReviews(pool: Pool) {
         } else {
           if (report.state !== 'PENDING_REVIEW') throw new ReportError(409, 'REPORT_LOCKED');
           if (decision === 'APPROVE') {
-            if (!checklist?.redactionChecked || !report.fields.target || !report.targetDigest) throw new ReportError(422, 'CHECKLIST_REQUIRED');
+            if (!checklist?.redactionChecked) throw new ReportError(422, 'CHECKLIST_REQUIRED');
+            if (!report.fields.target || !report.targetDigest) throw new ReportError(422, 'CHECKLIST_TARGET_MISSING');
             const [submission] = await tx.select({ details: reportEvents.details }).from(reportEvents)
               .where(and(eq(reportEvents.reportId, report.id), eq(reportEvents.action, 'SUBMITTED')))
               .orderBy(desc(reportEvents.version)).limit(1);
@@ -113,14 +114,30 @@ export function createReviews(pool: Pool) {
             const evidenceIds = [...new Set([...checklist.targetEvidence, ...checklist.fraudEvidence])];
             const evidence = await tx.select().from(reportEvidence).where(and(eq(reportEvidence.reportId, report.id),
               eq(reportEvidence.state, 'CLEAN'), inArray(reportEvidence.publicId, evidenceIds)));
-            if (evidence.length !== evidenceIds.length || evidence.some(item => !snapshot.includes(item.id))) {
-              throw new ReportError(422, 'CHECKLIST_EVIDENCE_INVALID');
+            const eligible = new Set(evidence.filter(item => snapshot.includes(item.id)).map(item => item.publicId));
+            const proofErrors: Record<string, string> = {};
+            if (checklist.targetEvidence.some(id => !eligible.has(id))) {
+              proofErrors['checklist.targetEvidence'] = 'Pilih bukti tujuan pembayaran yang lolos pemindaian dan tercatat pada versi laporan ini.';
+            }
+            if (checklist.fraudEvidence.some(id => !eligible.has(id))) {
+              proofErrors['checklist.fraudEvidence'] = 'Pilih bukti dugaan penipuan yang lolos pemindaian dan tercatat pada versi laporan ini.';
+            }
+            if (Object.keys(proofErrors).length) {
+              throw new ReportError(422, 'CHECKLIST_EVIDENCE_INVALID', { fieldErrors: proofErrors });
             }
             const photos = evidence.filter(item => item.mime !== 'application/pdf');
             const redacted = await tx.select().from(evidenceRedactions).where(and(eq(evidenceRedactions.state, 'READY'),
               inArray(evidenceRedactions.publicId, checklist.redactions), inArray(evidenceRedactions.evidenceId, photos.map(item => item.id))));
-            if (redacted.length !== checklist.redactions.length || redacted.some(item => !item.objectKey)
-              || photos.some(photo => !redacted.some(item => item.evidenceId === photo.id))) throw new ReportError(422, 'CHECKLIST_REDACTION_INVALID');
+            const redactionErrors: Record<string, string> = {};
+            for (const photo of photos) {
+              if (!redacted.some(item => item.evidenceId === photo.id && item.objectKey)) {
+                redactionErrors['checklist.redactions.' + photo.publicId] = 'Pilih satu salinan redaksi berstatus siap untuk gambar ini.';
+              }
+            }
+            if (redacted.length !== checklist.redactions.length) {
+              redactionErrors['checklist.redactions'] = 'Gunakan salinan redaksi hanya untuk gambar yang dipilih sebagai bukti.';
+            }
+            if (Object.keys(redactionErrors).length) throw new ReportError(422, 'CHECKLIST_REDACTION_INVALID', { fieldErrors: redactionErrors });
 
             const target = report.fields.target;
             const [identifier] = await tx.select().from(checkerIdentifiers).where(and(eq(checkerIdentifiers.type, target.type),

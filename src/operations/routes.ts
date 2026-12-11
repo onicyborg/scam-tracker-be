@@ -24,11 +24,52 @@ const summary = z.string().trim().min(1).max(1000);
 const limit = z.number().int().min(1).max(100);
 const expiry = z.iso.datetime({ offset: true }).refine(text => Date.parse(text) > Date.now());
 const proofIds = z.array(uuid).min(1).max(10);
+const officialFields = z.object({
+  officialReference: z.url({ protocol: /^https$/ }).max(300).optional(),
+  officialScope: z.enum(['PAYMENT_IDENTIFIER', 'REPORTED_INCIDENT']).optional(),
+});
 const checklist = z.object({
   targetEvidence: proofIds, fraudEvidence: proofIds, redactions: z.array(uuid).max(10),
   redactionChecked: z.literal(true), sourceGroup: z.string().trim().regex(/^[a-zA-Z0-9_-]{1,100}$/), sourceRationale: reason,
-  officialReference: z.url({ protocol: /^https$/ }).max(300).optional(), officialScope: z.enum(['PAYMENT_IDENTIFIER', 'REPORTED_INCIDENT']).optional(),
-}).strict().refine(value => Boolean(value.officialScope) === Boolean(value.officialReference));
+  ...officialFields.shape,
+}).strict()
+  .refine(value => !value.officialReference || Boolean(value.officialScope), {
+    path: ['officialScope'], when: payload => officialFields.safeParse(payload.value).success,
+  })
+  .refine(value => !value.officialScope || Boolean(value.officialReference), {
+    path: ['officialReference'], when: payload => officialFields.safeParse(payload.value).success,
+  });
+const reviewInput = z.object({
+  decision: z.enum(reviewDecisions), expectedVersion: version, reason, checklist: checklist.optional(),
+}).strict();
+const reviewErrors: Record<string, string> = {
+  reason: 'Isi alasan keputusan atau keterangan untuk reporter.',
+  'checklist.targetEvidence': 'Pilih minimal satu bukti yang mengaitkan tujuan pembayaran dengan kejadian.',
+  'checklist.fraudEvidence': 'Pilih minimal satu bukti yang mendukung dugaan penipuan.',
+  'checklist.redactions': 'Pilih salinan redaksi yang sesuai untuk bukti gambar.',
+  'checklist.redactionChecked': 'Centang konfirmasi setelah memeriksa redaksi dan ringkasan publik.',
+  'checklist.sourceGroup': 'Isi kode kelompok sumber. Gunakan huruf, angka, tanda hubung, atau garis bawah.',
+  'checklist.sourceRationale': 'Jelaskan asal informasi dan alasan pengelompokan sumber.',
+  'checklist.officialReference': 'Isi tautan HTTPS untuk konfirmasi resmi, atau kosongkan cakupannya.',
+  'checklist.officialScope': 'Pilih cakupan untuk tautan konfirmasi resmi yang diisi.',
+};
+
+function parseReview(payload: unknown) {
+  const result = reviewInput.safeParse(payload);
+  if (result.success && (result.data.decision !== 'APPROVE' || result.data.checklist)) return result.data;
+  const fieldErrors: Record<string, string> = {};
+  if (!result.success) {
+    for (const issue of result.error.issues) {
+      const field = issue.path.filter(part => typeof part !== 'number').join('.');
+      if (reviewErrors[field]) fieldErrors[field] = reviewErrors[field];
+    }
+  } else {
+    for (const field of ['targetEvidence', 'fraudEvidence', 'redactionChecked', 'sourceGroup', 'sourceRationale']) {
+      fieldErrors['checklist.' + field] = reviewErrors['checklist.' + field];
+    }
+  }
+  throw new ReportError(422, 'INVALID_REQUEST', Object.keys(fieldErrors).length ? { fieldErrors } : undefined);
+}
 const tier = z.object({ days: z.number().int().min(1).max(3650), approvals: z.number().int().min(1).max(500), limit }).strict();
 const quota = z.object({ base: limit, established: tier, trusted: tier, backlog: z.object({ limit, until: expiry }).strict().nullable() })
   .strict().refine(value => value.base < value.established.limit && value.established.limit < value.trusted.limit
@@ -146,7 +187,7 @@ export function operationsRoutes(origin: string, pool: Pool, vault: Pool,
   });
   router.get('/admin/reports/:id', staff, async (req, res) => { res.json(await reviews.detail(res.locals.staff, parse(uuid, req.params.id))); });
   router.post('/admin/reports/:id/review', staff, async (req, res) => {
-    const body = parse(z.object({ decision: z.enum(reviewDecisions), expectedVersion: version, reason, checklist: checklist.optional() }).strict(), req.body);
+    const body = parseReview(req.body);
     res.json(await reviews.decide(res.locals.staff, parse(uuid, req.params.id), body));
   });
   router.get('/admin/operations/metrics', staff, async (_req, res) => { res.json(await admin.metrics()); });
