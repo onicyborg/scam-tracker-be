@@ -109,6 +109,9 @@ test('private reports, evidence ownership, transactional quota and replay', { sk
     await post('/api/v1/reports',actor.cookie).send({...payload,loss:'UNKNOWN_AMOUNT',amountMinor:'100'}).expect(422);
 
     const report=await full();
+    const unsubmittedTarget=await pool.query(`SELECT i.id FROM reports r
+      JOIN checker_identifiers i ON i.digest=r.target_digest WHERE r.public_id=$1`,[report.id]);
+    assert.equal(unsubmittedTarget.rowCount,0);
     const item=await addEvidence(actor,report.id,false);
     await api.get('/api/v1/evidence/'+item+'/access').set('Cookie',actor.cookie).expect(404);
     await api.get('/api/v1/evidence/'+item+'/status').set('Cookie',outsider.cookie).expect(404);
@@ -116,10 +119,17 @@ test('private reports, evidence ownership, transactional quota and replay', { sk
     await api.get('/api/v1/admin/evidence/'+item+'/preview').set('Cookie',actor.cookie).expect(403);
     await submit(actor,report.id).expect(422);
     await pool.query("UPDATE report_evidence SET state='CLEAN', original_key='fixture' WHERE public_id=$1",[item]);
+    const oldAgreement=await post('/api/v1/reports/'+report.id+'/submit',actor.cookie).set('Idempotency-Key',randomUUID())
+      .send({expectedVersion:1,agreementVersion:'old-version'}).expect(422);
+    assert.equal(oldAgreement.body.code,'AGREEMENT_REQUIRED');
     const key=randomUUID();
     const first=await submit(actor,report.id,key).expect(200);
     assert.equal(first.body.state,'PENDING_REVIEW');
     assert.equal(first.body.version,2);
+    const addition=await addEvidence(actor,report.id);
+    assert.notEqual(addition,item);
+    const reloaded=await api.get('/api/v1/reports/'+report.id).set('Cookie',actor.cookie).expect(200);
+    assert.deepEqual(reloaded.body.evidence.map(item=>item.status),['CLEAN','CLEAN']);
 
     const second=await full({...payload,loss:'UNKNOWN_AMOUNT'});
     const third=await full({...payload,loss:'KNOWN_AMOUNT',amountMinor:'5000',currency:'IDR'});
@@ -142,7 +152,7 @@ test('private reports, evidence ownership, transactional quota and replay', { sk
 
     const counts=await pool.query('SELECT count(*)::int AS count FROM report_submissions WHERE owner_id=$1',[actor.user]);
     assert.equal(counts.rows[0].count,2);
-    assert.equal(objects.size,4);
+    assert.equal(objects.size,5);
 
     await pool.query("UPDATE identity_vault.users SET email_verified_at=$2 WHERE id=$1",[actor.user,new Date(now-61*86400000)]);
     await pool.query("UPDATE identity_vault.verified_phones SET verified_at=$2 WHERE user_id=$1",[actor.user,new Date(now-61*86400000)]);
