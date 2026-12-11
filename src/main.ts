@@ -1,6 +1,19 @@
 import { Pool } from 'pg';
 import { Queue } from 'bullmq';
 import pino from 'pino';
+import { randomUUID } from 'node:crypto';
+import { Redis } from 'ioredis';
+import { createEmailChange } from './email-change';
+import { createPublicProfile } from './public-profile';
+import { staffVaultRoutes } from './staff-vault';
+import { accountRoutes } from './account-routes';
+import { createPhoneVerification } from './phone';
+import { reservePhoneDelivery } from './phone-rate-limit';
+import { gowaDelivery } from './phone-delivery';
+import { appendFile } from 'node:fs/promises';
+import { createAccountAuth, type AuthMail } from './auth';
+import { resendAuthMail } from './auth-mail';
+import { readAccountConfig, readGowaConfig } from './account-config';
 import { createApps } from './app';
 import { readConfig } from './config';
 import { redisConnection } from './redis';
@@ -11,6 +24,49 @@ const logger = pino();
 async function main() {
   const config = readConfig();
   const pool = new Pool({ connectionString: config.DATABASE_URL, connectionTimeoutMillis: 3000 });
+  const account = readAccountConfig();
+  const vault = account && new Pool({ connectionString: account.VAULT_DATABASE_URL, connectionTimeoutMillis: 3000 });
+  const sendEmail = account?.EMAIL_PROVIDER === 'resend'
+    ? resendAuthMail(account.RESEND_API_KEY, account.EMAIL_FROM)
+    : async (message: AuthMail) => {
+      if (account?.EMAIL_PROVIDER !== 'mock') throw new Error('Email delivery unavailable');
+      await appendFile(account.AUTH_MOCK_MAIL_FILE, JSON.stringify(message) + '\n', { mode: 0o600 });
+    };
+  const auth = account && vault && createAccountAuth(vault, {
+    origin: account.APP_ORIGIN,
+    secret: account.AUTH_SECRET,
+    emailEncryptionKey: account.AUTH_EMAIL_ENCRYPTION_KEY,
+    emailLookupKey: account.AUTH_EMAIL_LOOKUP_KEY,
+    sendEmail,
+  });
+  const gowa = account && config.OTP_PROVIDER === 'gowa' ? readGowaConfig() : undefined;
+  const mockFile = process.env.AUTH_MOCK_PHONE_FILE;
+  if (account && !gowa && !mockFile?.startsWith('/')) {
+    throw new Error('Invalid configuration: AUTH_MOCK_PHONE_FILE');
+  }
+  const redis = account ? new Redis(config.REDIS_URL, { maxRetriesPerRequest: 1, enableOfflineQueue: false }) : undefined;
+  redis?.on('error', () => logger.error('Account rate limiter connection error'));
+  const emailChange = account && vault && auth
+    ? createEmailChange(vault, { origin: account.APP_ORIGIN, identity: auth.identity, sendEmail })
+    : undefined;
+  const processMail = emailChange && setInterval(() => {
+    void emailChange.deliverNotice().catch(() => logger.error('Account notification unavailable'));
+  }, 5000).unref();
+  const accountHandler = account && vault && auth && redis && emailChange ? accountRoutes(account.APP_ORIGIN, auth.auth,
+    createPhoneVerification(vault, {
+      identity: auth.identity,
+      secret: account.OTP_HMAC_SECRET,
+      reserve: reservePhoneDelivery(redis),
+      send: gowa ? gowaDelivery({
+        url: gowa.GOWA_BASE_URL, username: gowa.GOWA_USERNAME, password: gowa.GOWA_PASSWORD, deviceId: gowa.GOWA_DEVICE_ID,
+      }) : async (phone, code) => {
+        const messageId = randomUUID();
+        await appendFile(mockFile!, JSON.stringify({ phone, code, messageId }) + '\n', { mode: 0o600 });
+        return { status: 'active', messageId };
+      },
+    }),
+    emailChange,
+  ) : undefined;
   const queue = new Queue(contract.queue, {
     connection: { ...redisConnection(config.REDIS_URL), maxRetriesPerRequest: 1, enableOfflineQueue: false }
   });
@@ -18,18 +74,23 @@ async function main() {
   const { publicApp, internalApp } = await createApps({
     async ready() {
       await pool.query('select 1');
+      if (vault) await vault.query('select 1 from identity_vault.users limit 1');
       await queue.getJobCounts('waiting');
     },
     async enqueue(requestId) {
       await queue.add(contract.name, { requestId }, { jobId: requestId, removeOnComplete: 100, removeOnFail: 100 });
       return requestId;
     },
-  });
+  }, auth?.handler, accountHandler,
+    account && vault && auth ? staffVaultRoutes(account.APP_ORIGIN, vault, auth) : undefined,
+    vault ? createPublicProfile(vault) : undefined);
   await Promise.all([publicApp.listen(3001, '0.0.0.0'), internalApp.listen(3002, '0.0.0.0')]);
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     process.once(signal, async () => {
       await Promise.all([publicApp.close(), internalApp.close()]);
-      await Promise.all([queue.close(), pool.end()]);
+      if (processMail) clearInterval(processMail);
+      redis?.disconnect();
+      await Promise.all([queue.close(), pool.end(), vault?.end()]);
     });
   }
 }

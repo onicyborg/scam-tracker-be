@@ -7,3 +7,17 @@ Use Node.js 24.14.1 and pnpm 10.33.1. Run `pnpm install --frozen-lockfile`, `pnp
 Clone FE, BE and worker as sibling directories. From `deploy/`, run `docker compose -p scamtracker-phase00 up -d --build`, then `./smoke.sh`. Web is on 127.0.0.1:18080 and the public API on 127.0.0.1:18081. Health and job submission use a separate internal listener on port 3002. Compose only uses synthetic credentials and mock provider settings. Stop the environment with `docker compose -p scamtracker-phase00 down`.
 
 CI publishes OpenAPI and v1 contract fixtures as an artifact. FE and worker pin the respective JSON contract, and the cross-repo smoke verifies both copies. Use `DATABASE_URL_UNPOOLED` for migrations when the runtime URL uses a pooler.
+
+## Account verification
+
+Set `ACCOUNT_AUTH_ENABLED=true` and `APP_ORIGIN` to the browser origin. Generate separate private values for `AUTH_SECRET`, `AUTH_EMAIL_ENCRYPTION_KEY`, `AUTH_EMAIL_LOOKUP_KEY` and `OTP_HMAC_SECRET`. Use 32 random bytes encoded as hex for each key. The public API runtime keeps its existing database role and auth uses `VAULT_DATABASE_URL` with a dedicated login.
+
+Run `pnpm db:migrate-vault` with the dedicated migration role in `VAULT_MIGRATION_DATABASE_URL`. The role that applies migrations owns the tables. Create a separate login for runtime, then apply `deploy/vault-grants.sql` with `psql -v vault_role=<runtime-role> -f deploy/vault-grants.sql` using the migration identity. Keep ordinary app and worker roles outside the vault role. Keep role provisioning and credentials in private deployment configuration.
+
+For local browser QA use `EMAIL_PROVIDER=mock` and `OTP_PROVIDER=mock` and set the two mock output paths to files in a private test directory. Use a disposable database and synthetic contacts. The production adapters use Resend and GOWA. Provider smoke tests belong to Phase 05. Both auth and account endpoints use the frontend origin. The FE forwards those requests to its configured API origin.
+
+After `pnpm build`, run `pnpm test:auth-spike` with `VAULT_MIGRATION_DATABASE_URL`, `AUTH_SPIKE_DATABASE_URL`, and `AUTH_SPIKE_REDIS_URL` pointing to disposable services.
+
+### Manual staff MFA recovery
+
+If both the authenticator and recovery codes are lost, the project owner verifies identity out of band using their staff records. In one transaction using the vault operator role, lock that user's account, record a recovery audit entry with the operator identity, delete the user's factor and sessions, and set `two_factor_enabled` to false. Identify the target using the verified account ID. The staff member signs in, enrolls a new authenticator and stores the newly issued recovery codes. Verify a fresh authenticator code before restoring access to vault actions. The runtime DB role can insert audit entries and can read role assignments. The operator controls changes to staff roles.

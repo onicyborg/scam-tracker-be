@@ -4,8 +4,8 @@ const url = (protocols: string[]) => z.string().refine(value => URL.canParse(val
 const schema = z.object({
   DATABASE_URL: url(['postgres:', 'postgresql:']),
   REDIS_URL: url(['redis:', 'rediss:']),
-  EMAIL_PROVIDER: z.literal('mock').default('mock'),
-  OTP_PROVIDER: z.literal('mock').default('mock'),
+  EMAIL_PROVIDER: z.enum(['mock', 'resend']).default('mock'),
+  OTP_PROVIDER: z.enum(['mock', 'gowa']).default('mock'),
 });
 
 export function readConfig(env = process.env) {
