@@ -12,11 +12,13 @@ import echo from '../contracts/echo-v1.json';
 import contract from '../contracts/smoke-v1.json';
 import { CheckerController, checkerDependency, sendCheckerError } from './checker/controller';
 import type { Checker } from './checker/service';
+import { documentReportRoutes } from './reports/routes';
 
 export interface Dependencies {
   ready(): Promise<void>;
   enqueue(requestId: string): Promise<string>;
   checker?: Checker;
+  reportsHandler?: RequestHandler;
 }
 
 const dependencies = Symbol('dependencies');
@@ -93,12 +95,14 @@ export async function createApps(deps: Dependencies, authHandler?: RequestHandle
     res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' });
     next();
   }, (req: Request, res: Response, next: NextFunction) => parseCheckerBody(req, res, next), rejectBody);
+  if (deps.reportsHandler) publicApp.use('/api/v1', deps.reportsHandler);
   if (authHandler) publicApp.getHttpAdapter().getInstance().all('/api/auth/{*path}', authHandler);
   if (accountHandler) publicApp.use('/api/v1/me', accountHandler);
   if (staffHandler) publicApp.use('/api/v1/admin', staffHandler);
   if (profileHandler) publicApp.getHttpAdapter().getInstance().get('/api/v1/profiles/:id', profileHandler);
   const internalApp = await mount([InternalController], deps);
   const openApi = SwaggerModule.createDocument(publicApp, new DocumentBuilder().setTitle('ScamTracker').setVersion('1.0.0').build());
+  documentReportRoutes(openApi);
   return { publicApp, internalApp, openApi };
 }
 

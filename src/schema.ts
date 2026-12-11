@@ -1,6 +1,7 @@
 import { boolean, check, index, pgEnum, pgTable, smallint, timestamp, uniqueIndex, uuid, varchar } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { v7 } from 'uuid';
+import { reports } from './reports/schema';
 
 export const smokeRuns = pgTable('foundation_smoke_runs', {
   id: uuid().primaryKey().$defaultFn(v7),
@@ -27,12 +28,16 @@ export const checkerIdentifiers = pgTable('checker_identifiers', {
 export const checkerPublications = pgTable('checker_publications', {
   id: uuid().primaryKey().$defaultFn(v7),
   identifierId: uuid('identifier_id').notNull().references(() => checkerIdentifiers.id),
+  reportId: uuid('report_id').references(() => reports.id),
   state: checkerPublicationState().notNull().default('DRAFT'),
   assessment: checkerAssessment().notNull().default('REPORTED'),
   summary: varchar({ length: 1000 }),
   reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
   disputed: boolean().notNull().default(false),
 }, table => [
+  index('checker_publication_report').on(table.reportId),
   index('checker_approved_publication_idx').on(table.identifierId, table.reviewedAt).where(sql`${table.state} = 'APPROVED'`),
   check('checker_approved_publication_content', sql`${table.state} <> 'APPROVED' OR (${table.summary} IS NOT NULL AND length(trim(${table.summary})) > 0 AND ${table.reviewedAt} IS NOT NULL)`),
 ]);
+
+export * from './reports/schema';
