@@ -44,6 +44,12 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm build
       - run: pnpm test
+      - name: Verify public checker with PostgreSQL and Redis
+        env:
+          DATABASE_URL: postgresql://scamtracker:local-ci@localhost:${{ job.services.postgres.ports[5432] }}/auth_spike
+          CHECKER_TEST_DATABASE_URL: postgresql://scamtracker:local-ci@localhost:${{ job.services.postgres.ports[5432] }}/auth_spike
+          CHECKER_TEST_REDIS_URL: redis://localhost:${{ job.services.redis.ports[6379] }}
+        run: pnpm test:checker
       - name: Validate Better Auth integration
         env:
           VAULT_MIGRATION_DATABASE_URL: postgresql://scamtracker:local-ci@localhost:${{ job.services.postgres.ports[5432] }}/auth_spike
@@ -55,4 +61,5 @@ jobs:
           name: foundation-contracts-v1
           path: |
             contracts/*.json
+            contracts/*.ts
             artifacts/openapi.json

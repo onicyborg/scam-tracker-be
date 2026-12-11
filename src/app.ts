@@ -5,15 +5,18 @@ import { ExpressAdapter } from '@nestjs/platform-express';
 import { ApiBody, ApiExcludeController, ApiOkResponse, DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import type { Request, Response, NextFunction, RequestHandler } from 'express';
+import { json, type ErrorRequestHandler, type Request, type Response, type NextFunction, type RequestHandler } from 'express';
 import pino from 'pino';
 import { z } from 'zod';
 import echo from '../contracts/echo-v1.json';
 import contract from '../contracts/smoke-v1.json';
+import { CheckerController, checkerDependency } from './checker/controller';
+import type { Checker } from './checker/service';
 
 export interface Dependencies {
   ready(): Promise<void>;
   enqueue(requestId: string): Promise<string>;
+  checker?: Checker;
 }
 
 const dependencies = Symbol('dependencies');
@@ -64,7 +67,7 @@ class InternalController {
 }
 
 async function mount(controllers: ModuleMetadata['controllers'], deps: Dependencies) {
-  @Module({ controllers, providers: [{ provide: dependencies, useValue: deps }] })
+  @Module({ controllers, providers: [{ provide: dependencies, useValue: deps }, { provide: checkerDependency, useValue: deps.checker ?? null }] })
   class AppModule {}
 
   const app = await NestFactory.create(AppModule, new ExpressAdapter(), { logger: false });
@@ -79,7 +82,17 @@ async function mount(controllers: ModuleMetadata['controllers'], deps: Dependenc
 }
 
 export async function createApps(deps: Dependencies, authHandler?: RequestHandler, accountHandler?: RequestHandler, staffHandler?: RequestHandler, profileHandler?: RequestHandler) {
-  const publicApp = await mount([EchoController], deps);
+  const publicApp = await mount([EchoController, CheckerController], deps);
+  const parseCheckerBody = json({ limit: '4kb' });
+  const rejectBody: ErrorRequestHandler = (error, _req, res, _next) => {
+    // Express requires four arguments to recognize error middleware.
+    void _next;
+    res.status(error.status === 413 ? 413 : 400).json({ status: 'INVALID_INPUT' });
+  };
+  publicApp.use('/api/v1/checks', (_req: Request, res: Response, next: NextFunction) => {
+    res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' });
+    next();
+  }, (req: Request, res: Response, next: NextFunction) => parseCheckerBody(req, res, next), rejectBody);
   if (authHandler) publicApp.getHttpAdapter().getInstance().all('/api/auth/{*path}', authHandler);
   if (accountHandler) publicApp.use('/api/v1/me', accountHandler);
   if (staffHandler) publicApp.use('/api/v1/admin', staffHandler);
