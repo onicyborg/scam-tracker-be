@@ -63,6 +63,9 @@ test('moderation publication, independent sources, guest disputes, and retention
     await review(first,1,'APPROVE').expect(422);
     await review(first,1,'APPROVE',{...checks(first,'source-one'),fraudEvidence:[randomUUID()]}).expect(422);
     assert.equal((await lookup()).body.status,'NO_REPORTS_FOUND');
+    const transferOnly = await prepare(randomUUID(),'7'.repeat(64));
+    await review(transferOnly,1,'APPROVE',{...checks(transferOnly,'transfer-only'),fraudEvidence:[]}).expect(422);
+    assert.equal((await review(transferOnly,1,'REQUEST_EVIDENCE').expect(200)).body.state,'NEEDS_EVIDENCE');
     await review(first,1,'APPROVE',checks(first,'source-one')).expect(200);
     await review(first,1,'RESTRICT').expect(409);
     let snapshot = (await lookup()).body;
@@ -107,11 +110,21 @@ test('moderation publication, independent sources, guest disputes, and retention
     const reporter = await authz(api.get('/api/v1/disputes/'+id),owner).expect(200);
     assert.equal(reporter.body.summary,'Reporter-only note');
     assert.equal((await guest.get('/api/v1/disputes/'+id).expect(200)).body.summary,'Claimant-only note');
-    await decide(2,'RESTRICT').expect(200);
+    const {rows:[disputeEvidence]}=await pool.query("update report_evidence set state='CLEAN' where public_id=$1 returning id",[evidenceIntent.id]);
+    const {rows:[shared]}=await pool.query("insert into evidence_redactions(id,evidence_id,actor_id,rectangles,state,object_key) values($1,$2,$3,'[]','READY','shared-copy-fixture') returning public_id",
+      [randomUUID(),disputeEvidence.id,staff]);
+    await authz(api.post('/api/v1/admin/disputes/'+id+'/decision'),staff).send({expectedVersion:2,decision:'REQUEST_REPORTER',reason:'Confirm scoped copy',
+      claimantSummary:'Claimant-only note',reporterSummary:'Reporter-only note',sharedCopy:shared.public_id}).expect(200);
+    assert.equal((await authz(api.get('/api/v1/disputes/'+id+'/shared-copy'),owner).expect(200)).body.expiresIn,60);
+    await guest.get('/api/v1/disputes/'+id+'/shared-copy').expect(404);
+    await authz(api.get('/api/v1/disputes/'+id+'/shared-copy'),other).expect(404);
+    await decide(3,'RESTRICT').expect(200);
     assert.equal((await lookup()).body.approvedReportCount,2);
-    await decide(3,'RESTORE').expect(200);
+    await authz(api.post('/api/v1/admin/disputes/'+id+'/decision'),owner)
+      .send({expectedVersion:4,decision:'RESTORE',reason:'Conflict',claimantSummary:'Synthetic',reporterSummary:'Synthetic'}).expect(404);
+    await decide(4,'RESTORE').expect(200);
     assert.equal((await lookup()).body.approvedReportCount,3);
-    await decide(4,'DISMISS').expect(200);
+    await decide(5,'DISMISS').expect(200);
     assert.equal((await lookup()).body.hasActiveDispute,false);
 
     const imageReport = await prepare(randomUUID(),'d'.repeat(64));
@@ -173,4 +186,14 @@ test('submitted retention changes when a policy, hold, dispute, or publication c
   assert.equal(submittedRetention({...rejected,legalHold:changedAt},policy), null);
   assert.equal(submittedRetention({...rejected,activeDispute:true},policy), null);
   assert.equal(submittedRetention({...rejected,published:true},policy), null);
+});
+
+test('Turnstile verifies the expected action and hostname and fails closed on outages', async ({mock}) => {
+  const access=operationsAccess({},randomBytes(32),origin,async()=>{},'fixture-secret');
+  const validation=mock.method(globalThis,'fetch',async()=>new Response(JSON.stringify({success:true,hostname:'localhost',action:'report_submit'})));
+  await access.verifyTurnstile('report_submit','fixture-token');
+  await assert.rejects(access.verifyTurnstile('dispute_access','fixture-token'),{code:'CHALLENGE_REQUIRED'});
+  await assert.rejects(access.verifyTurnstile('report_submit'),{code:'CHALLENGE_REQUIRED'});
+  validation.mock.mockImplementation(async()=>new Response('',{status:503}));
+  await assert.rejects(access.verifyTurnstile('report_submit','fixture-token'),{code:'CHALLENGE_UNAVAILABLE'});
 });
