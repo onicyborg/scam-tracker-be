@@ -12,6 +12,7 @@ export const user = spike.table('users', {
   email: text().notNull().unique(),
   emailCiphertext: text('email_ciphertext').notNull(),
   emailVerified: boolean('email_verified').notNull().default(false),
+  emailVerifiedAt: time('email_verified_at'),
   twoFactorEnabled: boolean('two_factor_enabled').notNull().default(false),
   image: text(),
   createdAt: createdAt(),

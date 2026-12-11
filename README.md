@@ -31,3 +31,11 @@ Run `pnpm db:migrate` before enabling the checker. Set `IDENTIFIER_HMAC_KEY` to 
 The checker returns approved projections only. Test fixtures belong in disposable environments. To run the integration test, set `DATABASE_URL` and `CHECKER_TEST_DATABASE_URL` to the same disposable PostgreSQL database and `CHECKER_TEST_REDIS_URL` to its test Redis, then run `pnpm build` and `pnpm test:checker`.
 
 `CHECKER_REQUESTS_PER_MINUTE` defaults to 60 requests per socket peer. Configure client-level limits at trusted ingress before public rollout. The backend ignores forwarded client IP headers for this limit. See [ADR-004](docs/ADR-004-qris-checker.md) for the supported QRIS mapping.
+
+## Private reports and evidence
+
+Apply the application and vault migrations before setting `REPORTS_ENABLED=true` in private configuration. Account auth, the identifier HMAC key, Redis, and the R2 S3 settings are required. Use `EVIDENCE_PREFIX=dev/` for shared development storage. Apply `deploy/reports-grants.sql` as the migration role with `app_role` and `evidence_role` psql variables. The worker role only needs application-side evidence and outbox grants.
+
+Upload intents expire after five minutes. The API accepts a bounded PUT at the authenticated, same-origin URL returned with the intent, then writes to a private conditional R2 key. The owner requests completion before scanning. Clean originals and moderator redactions are delivered as authorized attachment links with a 60-second expiry. PDF originals stay private and remain eligible for a safe summary during moderation.
+
+For backend integration tests, use a disposable PostgreSQL database, apply both migrations, build, and run `REPORT_TEST_DATABASE_URL=… node --test test/reports/*.test.mjs`. Reports record the draft expiry and reminder timestamps. Phase 04 owns reminder delivery, legal-hold workflows and public publication approval.

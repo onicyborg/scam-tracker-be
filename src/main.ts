@@ -19,6 +19,9 @@ import { readConfig } from './config';
 import { redisConnection } from './redis';
 import contract from '../contracts/smoke-v1.json';
 import { createChecker } from './checker/service';
+import { createReports } from './reports/service';
+import { reportRoutes } from './reports/routes';
+import { makeReportStorage, storageSettings } from './reports/storage';
 
 const logger = pino();
 
@@ -75,8 +78,16 @@ async function main() {
     connection: { ...redisConnection(config.REDIS_URL), maxRetriesPerRequest: 1, enableOfflineQueue: false }
   });
   queue.on('error', () => logger.error('Redis connection error'));
+  const storage = process.env.REPORTS_ENABLED === 'true' ? storageSettings.safeParse(process.env) : undefined;
+  if (storage && (!storage.success || !account || !auth || !vault || !config.IDENTIFIER_HMAC_KEY)) {
+    throw new Error('Invalid configuration: reports require R2, account auth, and identifier key');
+  }
+  const reportsHandler = storage?.success && account && auth && vault && config.IDENTIFIER_HMAC_KEY
+    ? reportRoutes(account.APP_ORIGIN, auth.auth, vault,
+      createReports(pool, makeReportStorage(storage.data), Buffer.from(config.IDENTIFIER_HMAC_KEY, 'hex')))
+    : undefined;
   const { publicApp, internalApp } = await createApps({
-    checker,
+    checker, reportsHandler,
     async ready() {
       await pool.query('select 1');
       if (vault) await vault.query('select 1 from identity_vault.users limit 1');

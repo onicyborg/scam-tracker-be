@@ -23,7 +23,11 @@ test('Express JSON, internal isolation and OpenAPI', async () => {
     await internalHttp.get('/internal/health/ready').expect(200);
     const smoke = await internalHttp.post('/internal/foundation/smoke').expect(201);
     assert.equal(smoke.body.requestId, smoke.body.jobId);
-    assert.deepEqual(Object.keys(openApi.paths), ['/api/v1/foundation/echo', ...Object.values(checkerPaths)]);
+    for (const path of ['/api/v1/foundation/echo', ...Object.values(checkerPaths)]) assert(openApi.paths[path]);
+    assert(!Object.keys(openApi.paths).some(path => path.startsWith('/internal')));
+    const submit = openApi.paths['/api/v1/reports/{id}/submit'].post;
+    assert(submit?.parameters?.some(parameter => 'name' in parameter && parameter.name === 'Idempotency-Key'));
+    assert(openApi.paths['/api/v1/evidence/{id}/content'].put);
   } finally {
     await Promise.all([publicApp.close(), internalApp.close()]);
   }

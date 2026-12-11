@@ -3,6 +3,8 @@
   "private": true,
   "packageManager": "pnpm@10.33.1",
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/s3-request-presigner": "^3.1189.0",
     "@better-auth/drizzle-adapter": "1.7.30",
     "@nestjs/common": "^11.2.12",
     "@nestjs/core": "^11.2.12",
