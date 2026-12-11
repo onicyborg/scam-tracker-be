@@ -8,6 +8,13 @@
       "when": 1796934824078,
       "tag": "0000_clumsy_silhouette",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796975157881,
+      "tag": "0001_public_checker",
+      "breakpoints": true
     }
   ]
 }

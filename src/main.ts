@@ -18,6 +18,7 @@ import { createApps } from './app';
 import { readConfig } from './config';
 import { redisConnection } from './redis';
 import contract from '../contracts/smoke-v1.json';
+import { createChecker } from './checker/service';
 
 const logger = pino();
 
@@ -44,7 +45,10 @@ async function main() {
   if (account && !gowa && !mockFile?.startsWith('/')) {
     throw new Error('Invalid configuration: AUTH_MOCK_PHONE_FILE');
   }
-  const redis = account ? new Redis(config.REDIS_URL, { maxRetriesPerRequest: 1, enableOfflineQueue: false }) : undefined;
+  const redis = account || config.IDENTIFIER_HMAC_KEY ? new Redis(config.REDIS_URL, { maxRetriesPerRequest: 1, enableOfflineQueue: false }) : undefined;
+  const checker = config.IDENTIFIER_HMAC_KEY && redis
+    ? createChecker(pool, redis, Buffer.from(config.IDENTIFIER_HMAC_KEY, 'hex'), config.CHECKER_REQUESTS_PER_MINUTE)
+    : undefined;
   redis?.on('error', () => logger.error('Account rate limiter connection error'));
   const emailChange = account && vault && auth
     ? createEmailChange(vault, { origin: account.APP_ORIGIN, identity: auth.identity, sendEmail })
@@ -72,6 +76,7 @@ async function main() {
   });
   queue.on('error', () => logger.error('Redis connection error'));
   const { publicApp, internalApp } = await createApps({
+    checker,
     async ready() {
       await pool.query('select 1');
       if (vault) await vault.query('select 1 from identity_vault.users limit 1');

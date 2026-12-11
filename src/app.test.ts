@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import request from 'supertest';
 import { createApps } from './app';
 import { readConfig } from './config';
+import { checkerPaths } from '../contracts/checker-v1';
 
 test('Express JSON, internal isolation and OpenAPI', async () => {
   const { publicApp, internalApp, openApi } = await createApps({
@@ -22,7 +23,7 @@ test('Express JSON, internal isolation and OpenAPI', async () => {
     await internalHttp.get('/internal/health/ready').expect(200);
     const smoke = await internalHttp.post('/internal/foundation/smoke').expect(201);
     assert.equal(smoke.body.requestId, smoke.body.jobId);
-    assert.deepEqual(Object.keys(openApi.paths), ['/api/v1/foundation/echo']);
+    assert.deepEqual(Object.keys(openApi.paths), ['/api/v1/foundation/echo', ...Object.values(checkerPaths)]);
   } finally {
     await Promise.all([publicApp.close(), internalApp.close()]);
   }

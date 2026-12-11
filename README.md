@@ -23,3 +23,11 @@ After `pnpm build`, run `pnpm test:auth-spike` with `VAULT_MIGRATION_DATABASE_UR
 ### Manual staff MFA recovery
 
 If both the authenticator and recovery codes are lost, the project owner verifies identity out of band using their staff records. In one transaction using the vault operator role, lock that user's account, record a recovery audit entry with the operator identity, delete the user's factor and sessions, and set `two_factor_enabled` to false. Identify the target using the verified account ID. The staff member signs in, enrolls a new authenticator and stores the newly issued recovery codes. Verify a fresh authenticator code before restoring access to vault actions. The runtime DB role can insert audit entries and can read role assignments. The operator controls changes to staff roles.
+
+## Public checker
+
+Run `pnpm db:migrate` before enabling the checker. Set `IDENTIFIER_HMAC_KEY` to 32 random bytes encoded as hex in private runtime configuration. Use a distinct key for each environment. If the application role is separate from the migration role, run `deploy/checker-grants.sql` with the migration identity and set its `app_role` psql variable.
+
+The checker returns approved projections only. Test fixtures belong in disposable environments. To run the integration test, set `DATABASE_URL` and `CHECKER_TEST_DATABASE_URL` to the same disposable PostgreSQL database and `CHECKER_TEST_REDIS_URL` to its test Redis, then run `pnpm build` and `pnpm test:checker`.
+
+`CHECKER_REQUESTS_PER_MINUTE` defaults to 60 requests per socket peer. Configure client-level limits at trusted ingress before public rollout. The backend ignores forwarded client IP headers for this limit. See [ADR-004](docs/ADR-004-qris-checker.md) for the supported QRIS mapping.
