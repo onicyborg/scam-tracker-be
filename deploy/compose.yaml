@@ -1,0 +1,44 @@
+services:
+  postgres:
+    image: docker.io/postgis/postgis:18-3.6
+    environment:
+      POSTGRES_DB: scamtracker
+      POSTGRES_USER: scamtracker
+      POSTGRES_PASSWORD: local-only
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "scamtracker", "-d", "scamtracker"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  redis:
+    image: docker.io/library/redis:7.4-alpine
+  clamav:
+    image: docker.io/clamav/clamav:1.4
+  api:
+    build: ..
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql://scamtracker:local-only@postgres:5432/scamtracker
+      REDIS_URL: redis://redis:6379
+      EMAIL_PROVIDER: mock
+      OTP_PROVIDER: mock
+    ports:
+      - "127.0.0.1:18081:3001"
+  web:
+    build: ../../scam-tracker-fe
+    depends_on:
+      - api
+    environment:
+      API_ORIGIN: http://api:3001
+    ports:
+      - "127.0.0.1:18080:3000"
+  worker:
+    build: ../../scam-tracker-worker
+    depends_on:
+      - redis
+    environment:
+      REDIS_URL: redis://redis:6379

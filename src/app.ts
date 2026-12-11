@@ -1,0 +1,95 @@
+import 'reflect-metadata';
+import { Body, Controller, Get, HttpCode, Inject, Module, ModuleMetadata, Post, Req, ServiceUnavailableException, BadRequestException } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import { ExpressAdapter } from '@nestjs/platform-express';
+import { ApiBody, ApiExcludeController, ApiOkResponse, DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import type { Request, Response, NextFunction } from 'express';
+import pino from 'pino';
+import { z } from 'zod';
+import echo from '../contracts/echo-v1.json';
+import contract from '../contracts/smoke-v1.json';
+
+export interface Dependencies {
+  ready(): Promise<void>;
+  enqueue(requestId: string): Promise<string>;
+}
+
+const dependencies = Symbol('dependencies');
+const logger = pino();
+const message = z.object({ message: z.string().min(1).max(200) }).strict();
+const messageSchema = { type: 'string' as const, minLength: 1, maxLength: 200 };
+
+@Controller()
+class EchoController {
+  @Post(echo.path)
+  @HttpCode(200)
+  @ApiBody({ schema: { type: 'object', required: ['message'], properties: { message: messageSchema } } })
+  @ApiOkResponse({ schema: { type: 'object', required: ['message', 'requestId'], properties: { message: messageSchema, requestId: { type: 'string', format: 'uuid' } } } })
+  echo(@Body() body: unknown, @Req() req: Request) {
+    const result = message.safeParse(body);
+    if (!result.success) throw new BadRequestException('Invalid message');
+    return { message: result.data.message, requestId: req.res!.locals.requestId };
+  }
+}
+
+@ApiExcludeController()
+@Controller('internal')
+class InternalController {
+  constructor(@Inject(dependencies) private readonly deps: Dependencies) {}
+
+  @Get('health/live')
+  live() {
+    return { status: 'ok' };
+  }
+
+  @Get('health/ready')
+  async ready() {
+    try {
+      await this.deps.ready();
+      return { status: 'ok' };
+    } catch {
+      throw new ServiceUnavailableException('Dependency unavailable');
+    }
+  }
+
+  @Post('foundation/smoke')
+  async enqueue(@Req() req: Request) {
+    const requestId = req.res!.locals.requestId as string;
+    const jobId = await this.deps.enqueue(requestId);
+    logger.info({ jobId, requestId }, 'foundation job queued');
+    return { jobId, requestId, version: contract.version };
+  }
+}
+
+async function mount(controllers: ModuleMetadata['controllers'], deps: Dependencies) {
+  @Module({ controllers, providers: [{ provide: dependencies, useValue: deps }] })
+  class AppModule {}
+
+  const app = await NestFactory.create(AppModule, new ExpressAdapter(), { logger: false });
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    const requestId = randomUUID();
+    res.locals.requestId = requestId;
+    res.setHeader('x-request-id', requestId);
+    res.on('finish', () => logger.info({ requestId, statusCode: res.statusCode }, 'request completed'));
+    next();
+  });
+  return app;
+}
+
+export async function createApps(deps: Dependencies) {
+  const publicApp = await mount([EchoController], deps);
+  const internalApp = await mount([InternalController], deps);
+  const openApi = SwaggerModule.createDocument(publicApp, new DocumentBuilder().setTitle('ScamTracker').setVersion('1.0.0').build());
+  return { publicApp, internalApp, openApi };
+}
+
+if (process.argv.includes('--openapi')) {
+  const unused = async (): Promise<never> => { throw new Error('Dependency unavailable in contract generation'); };
+  void createApps({ ready: unused, enqueue: unused }).then(async ({ publicApp, internalApp, openApi }) => {
+    mkdirSync('artifacts', { recursive: true });
+    writeFileSync('artifacts/openapi.json', JSON.stringify(openApi, null, 2) + '\n');
+    await Promise.all([publicApp.close(), internalApp.close()]);
+  });
+}
