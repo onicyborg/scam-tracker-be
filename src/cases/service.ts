@@ -3,13 +3,15 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import type { Pool } from 'pg';
 import { v7 } from 'uuid';
 import type { z } from 'zod';
-import type { CaseContent, CaseRole, Source } from '../../contracts/cases-v1';
+import type { CaseContent, CaseNode, CaseRole, Source } from '../../contracts/cases-v1';
 import { publishedCases, publicText } from './publication';
 import { forumPosts } from '../community/schema';
 import { operationsAudit } from '../operations/schema';
 import { reportEvidence, reports } from '../reports/schema';
 import { ReportError } from '../reports/service';
-import type { addEventInput, canvasInput, createCaseInput, editEventInput } from './input';
+import { prepareAttachment } from './attachment';
+import type { ReportStorage } from '../reports/storage';
+import type { attachmentNodeInput, addEventInput, canvasInput, createCaseInput, editEventInput } from './input';
 import { canvasSnapshots, caseDocuments, caseJoinRequests, caseMembers, investigationCases } from './schema';
 
 export type CaseActor = { id: string; profileId: string; alias: string; verified: boolean };
@@ -51,7 +53,7 @@ async function ownedResources(db: Transaction, owner: string, caseId: string, so
   return (source: Source) => source.kind === 'note' || (source.kind === 'report' ? reportSet : source.kind === 'message' ? messageSet : evidenceSet).has(source.id);
 }
 
-export function createCases(pool: Pool) {
+export function createCases(pool: Pool, storage?: ReportStorage) {
   const db = drizzle(pool);
 
   async function access(tx: Transaction, caseId: string, actorId: string, mode: 'read' | 'edit' | 'owner' | 'accept') {
@@ -286,6 +288,33 @@ export function createCases(pool: Pool) {
         return { items: rows.slice(0, 20), nextCursor: rows.length > 20 ? rows[19].version : null };
       });
     },
+    async saveAttachmentNode(actorId: string, caseId: string, input: z.infer<typeof attachmentNodeInput>, mime: string, bytes: Buffer) {
+      if (!storage) throw new ReportError(503, 'CASE_ATTACHMENT_UNAVAILABLE');
+      await db.transaction(tx => access(tx, caseId, actorId, 'edit'));
+      const prepared = await prepareAttachment(input.kind, mime, bytes);
+      const attachment = { id: v7(), name: input.name, mime: prepared.mime, size: bytes.length };
+      return change(actorId, caseId, input.expectedVersion, 'canvas', async (_tx, content) => {
+        const prior = input.id ? find(content.nodes, input.id) : undefined;
+        if (!prior && content.nodes.length >= 150) throw new ReportError(422, 'CASE_CONTENT_LIMIT');
+        const node: CaseNode = {
+          id: prior?.id ?? v7(), kind: input.kind, label: input.label, position: prior?.position ?? input.position,
+          detail: 'detail' in prepared ? prepared.detail : undefined, attachment, sources: prior?.sources ?? [], status: 'proposal',
+        };
+        await storage.upload(storage.prefix + 'case-node/' + attachment.id, prepared.mime, prepared.bytes);
+        if (prior) Object.assign(prior, node);
+        else content.nodes.push(node);
+      });
+    },
+    attachmentUrl(actorId: string, caseId: string, attachmentId: string, requested?: number) {
+      if (!storage) throw new ReportError(503, 'CASE_ATTACHMENT_UNAVAILABLE');
+      return db.transaction(async tx => {
+        const { current } = await access(tx, caseId, actorId, 'read');
+        const { content } = await snapshot(tx, caseId, requested ?? current.version);
+        const attachment = content.nodes.find(node => node.attachment?.id === attachmentId)?.attachment;
+        if (!attachment) throw new ReportError(404, 'CASE_ATTACHMENT_NOT_FOUND');
+        return storage.access(storage.prefix + 'case-node/' + attachment.id, attachment.mime.startsWith('image/') ? 'inline' : 'attachment');
+      });
+    },
     editCanvas(actorId: string, caseId: string, input: z.infer<typeof canvasInput>) {
       return change(actorId, caseId, input.expectedVersion, 'canvas', async (tx, content) => {
         for (const op of input.operations) {
@@ -304,7 +333,10 @@ export function createCases(pool: Pool) {
             case 'editNode': {
               if (op.value.sources) await requireSources(tx, actorId, caseId, op.value.sources);
               const node = find(content.nodes, op.id);
-              if (node.kind !== op.value.kind) delete node.detail;
+              if (node.kind !== op.value.kind) {
+                delete node.detail;
+                delete node.attachment;
+              }
               Object.assign(node, op.value, { status: 'proposal' });
               break;
             }

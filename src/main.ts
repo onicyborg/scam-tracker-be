@@ -107,7 +107,7 @@ async function main() {
   if (operationsHandler && process.env.OPERATIONS_ENABLED === 'true' && process.env.NODE_ENV === 'production' && !process.env.TURNSTILE_SECRET_KEY) {
     throw new Error('Invalid configuration: operations require Turnstile in production');
   }
-  const cases = account && vault && auth ? createCases(pool) : undefined;
+  const cases = account && vault && auth ? createCases(pool, reportStorage) : undefined;
   const caseAccounts = account && vault && auth ? caseIdentity(vault, auth.auth) : undefined;
   let caseSocket: ReturnType<typeof attachCaseSocket> | undefined;
   const casesHandler = cases && account && caseAccounts ? caseRoutes(account.APP_ORIGIN, caseAccounts, cases, {

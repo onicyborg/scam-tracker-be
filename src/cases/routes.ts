@@ -1,4 +1,4 @@
-import { Router, json, type ErrorRequestHandler, type RequestHandler } from 'express';
+import { Router, json, raw, type ErrorRequestHandler, type RequestHandler } from 'express';
 import type { OpenAPIObject } from '@nestjs/swagger';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { IncomingMessage } from 'node:http';
@@ -6,7 +6,8 @@ import type { Pool } from 'pg';
 import { z } from 'zod';
 import type { createAccountAuth } from '../auth';
 import { ReportError } from '../reports/service';
-import { addEventInput, canvasInput, createCaseInput, deleteEventInput, editEventInput, identifier, inviteInput, version } from './input';
+import { attachmentLimit, attachmentTypes } from './attachment';
+import { attachmentNodeInput, addEventInput, canvasInput, createCaseInput, deleteEventInput, editEventInput, identifier, inviteInput, version } from './input';
 import type { CaseActor, createCases } from './service';
 
 type Auth = ReturnType<typeof createAccountAuth>['auth'];
@@ -114,6 +115,22 @@ export function caseRoutes(origin: string, identity: Identity, service: ReturnTy
       input(queryVersion, req.query.version));
     res.json({ events, version, currentVersion });
   });
+  router.post('/cases/:id/canvas/attachment', raw({ type: attachmentTypes, limit: attachmentLimit, inflate: false }), async (req, res) => {
+    const caseId = input(identifier, req.params.id);
+    await limit?.('case-attachment', res.locals.actor.id, 20);
+    let metadata: unknown;
+    try { metadata = JSON.parse(decodeURIComponent(req.get('x-node-metadata') ?? '')); }
+    catch { throw new ReportError(422, 'CASE_ATTACHMENT_INVALID'); }
+    if (!Buffer.isBuffer(req.body)) throw new ReportError(422, 'CASE_ATTACHMENT_INVALID');
+    res.json(await service.saveAttachmentNode(res.locals.actor.id, caseId, input(attachmentNodeInput, metadata),
+      req.get('content-type')?.split(';')[0] ?? '', req.body));
+    void updates.publish(caseId).catch(() => undefined);
+  });
+  router.get('/cases/:id/canvas/attachment/:attachmentId', async (req, res) => {
+    const url = await service.attachmentUrl(res.locals.actor.id, input(identifier, req.params.id),
+      input(identifier, req.params.attachmentId), input(queryVersion, req.query.version));
+    res.redirect(302, url);
+  });
   router.patch('/cases/:id/canvas', async (req, res) => {
     const caseId = input(identifier, req.params.id);
     res.json(await service.editCanvas(res.locals.actor.id, caseId, input(canvasInput, req.body)));
@@ -156,6 +173,8 @@ export function documentCases(document: OpenAPIObject) {
     ['get', '/{id}', 'Read the case and its membership', 200], ['post', '/{id}/members', 'Invite a member or change their role', 200],
     ['post','/{id}/requests','Request membership in a published case',200], ['post','/{id}/requests/{memberId}','Decide a membership request',200],
     ['post', '/{id}/invitation', 'Accept an invitation', 200], ['delete', '/{id}/members/{memberId}', 'Revoke membership or an invitation', 200],
+    ['post', '/{id}/canvas/attachment', 'Upload a private attachment and save its canvas node', 200],
+    ['get', '/{id}/canvas/attachment/{attachmentId}', 'Open a private canvas attachment', 302],
     ['get', '/{id}/canvas', 'Read a versioned snapshot', 200], ['patch', '/{id}/canvas', 'Apply proposal operations atomically', 200],
     ['get','/{id}/document','Read the official case report',200], ['post','/{id}/document','Set a reviewed report version',200],
     ['get', '/{id}/history', 'Read snapshot history', 200], ['get', '/{id}/events', 'Read sourced timeline events', 200],

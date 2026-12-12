@@ -60,3 +60,8 @@ export const canvasInput = z.object({
 export const addEventInput = z.object({ expectedVersion: version, event }).strict();
 export const editEventInput = z.object({ expectedVersion: version, event: eventUpdate }).strict();
 export const deleteEventInput = z.object({ expectedVersion: version }).strict();
+
+export const attachmentNodeInput = z.object({
+  expectedVersion: version, id: identifier.optional(), kind: z.enum(['QRIS', 'EVIDENCE']),
+  label: title, position, name: z.string().trim().min(1).max(255),
+}).strict();

@@ -18,7 +18,8 @@ export type CaseEventInput = {
   title: string; description: string; date: string | null; precision: 'exact' | 'estimated' | 'unknown'; sources: Source[];
 };
 type Proposal = { id: string; status: 'proposal' | 'approved' | 'clarification' };
-export type CaseNode = CaseNodeInput & Proposal;
+export type NodeAttachment = { id: string; name: string; mime: string; size: number };
+export type CaseNode = CaseNodeInput & Proposal & { attachment?: NodeAttachment };
 export type CaseEdge = CaseEdgeInput & Proposal;
 export type CaseEvent = CaseEventInput & { id: string };
 export type CaseContent = { nodes: CaseNode[]; edges: CaseEdge[]; events: CaseEvent[] };
