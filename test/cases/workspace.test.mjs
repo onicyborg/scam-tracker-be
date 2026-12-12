@@ -117,8 +117,20 @@ test('case ACL, scoped sources, snapshot conflicts, historical timeline, and liv
     await denied;
   }
   const [ownerSocket, editorSocket, viewerSocket, outsiderSocket] = await Promise.all([owner, editor, viewer, outsider].map(connect));
-  for (const socket of [ownerSocket, editorSocket, viewerSocket]) assert.deepEqual(await watch(socket, created.id), { ok: true, version: 1 });
+  for (const socket of [ownerSocket, editorSocket]) assert.deepEqual(await watch(socket, created.id), { ok: true, version: 1 });
+  const presence = socketEvent(viewerSocket, 'case:presence');
+  assert.deepEqual(await watch(viewerSocket, created.id), { ok: true, version: 1 });
+  const joinedPresence = await presence;
+  assert.equal(joinedPresence.caseId, created.id);
+  assert.deepEqual(joinedPresence.members.map(member => member.alias).sort(), [owner.name, editor.name, viewer.name].sort());
+  const anotherOwnerSocket = await connect(owner);
+  const duplicatePresence = socketEvent(anotherOwnerSocket, 'case:presence');
+  assert.deepEqual(await watch(anotherOwnerSocket, created.id), { ok: true, version: 1 });
+  assert.deepEqual(await duplicatePresence, joinedPresence);
+  anotherOwnerSocket.disconnect();
   assert.deepEqual(await watch(outsiderSocket, created.id), { ok: false });
+  const outsiderPresence = [];
+  outsiderSocket.on('case:presence', event => outsiderPresence.push(event));
   const outsiderVersions = [];
   const viewerVersions = [];
   outsiderSocket.on('case:version', event => outsiderVersions.push(event));
@@ -198,9 +210,17 @@ test('case ACL, scoped sources, snapshot conflicts, historical timeline, and liv
   assert.deepEqual(await deletion, { caseId: created.id, version: 7 });
   assert(!viewerVersions.some(event => event.version === 7));
   assert.deepEqual(outsiderVersions, []);
+  assert.deepEqual(outsiderPresence, []);
   await read(canvas, owner).expect(200).expect(response => {
     assert.equal(response.body.nodes.length, 2);
     assert.equal(response.body.edges.length, 0);
+  });
+  const moved = { x: 142.5, y: -31.25 };
+  const moveNotice = socketEvent(editorSocket, 'case:version');
+  await patch(owner, 7, { type: 'moveNode', id: v2.nodes[1].id, position: moved }).expect(200, { version: 8 });
+  assert.deepEqual(await moveNotice, { caseId: created.id, version: 8 });
+  await read(canvas, editor).expect(200).expect(response => {
+    assert.deepEqual(response.body.nodes.find(node => node.id === v2.nodes[1].id).position, moved);
   });
   await read(canvas + '?version=4', owner).expect(200).expect(response => assert.equal(response.body.edges.length, 1));
   await pool.query("UPDATE report_evidence SET state='FAILED' WHERE id=$1", [proof]);
