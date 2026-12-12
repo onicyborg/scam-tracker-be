@@ -302,7 +302,9 @@ export function createCases(pool: Pool) {
               break;
             case 'editNode': {
               if (op.value.sources) await requireSources(tx, actorId, caseId, op.value.sources);
-              Object.assign(find(content.nodes, op.id), op.value, { status: 'proposal' });
+              const node = find(content.nodes, op.id);
+              if (node.kind !== op.value.kind) delete node.detail;
+              Object.assign(node, op.value, { status: 'proposal' });
               break;
             }
             case 'moveNode':

@@ -13,14 +13,28 @@ const source = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('evidence'), id: identifier }).strict(),
 ]);
 const sources = z.array(source).max(8);
-const node = z.object({ kind: z.enum(nodeKinds), label: title, position, sources }).strict();
+const detail = z.union([
+  z.object({ text: z.string().trim().min(1).max(500) }).strict(),
+  z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) }).strict(),
+]).nullable().optional();
+const nodeFields = z.object({ kind: z.enum(nodeKinds), label: title, position, sources, detail }).strict();
+function validNodeDetail({ kind, detail }: Pick<z.infer<typeof nodeFields>, 'kind' | 'detail'>) {
+  if (!detail) return true;
+  if (kind === 'LOCATION') return 'latitude' in detail;
+  if (!('text' in detail)) return false;
+  if (kind === 'SOCIAL' || kind === 'WEBSITE') return z.url({ protocol: /^https?$/ }).safeParse(detail.text).success;
+  if (kind === 'PHONE' || kind === 'WALLET') return /^\+?[0-9][0-9 ()-]{5,24}$/.test(detail.text);
+  if (kind === 'BANK') return /^[0-9]{4,32}$/.test(detail.text);
+  return true;
+}
+const node = nodeFields.refine(validNodeDetail, { path: ['detail'] });
 const edge = z.object({
   from: identifier, to: identifier, kind: z.enum(relationKinds), rationale: z.string().trim().min(1).max(400), sources: sources.min(1),
 }).strict();
 const event = z.object({
   title, description, date: z.iso.date().nullable(), precision: z.enum(['exact', 'estimated', 'unknown']), sources: sources.min(1),
 }).strict().refine(value => value.precision === 'unknown' ? value.date === null : value.date !== null);
-const nodeUpdate = node.partial({ sources: true });
+const nodeUpdate = nodeFields.partial({ sources: true }).refine(validNodeDetail, { path: ['detail'] });
 const edgeUpdate = edge.partial({ sources: true });
 const eventUpdate = z.object({
   title, description, date: z.iso.date().nullable(), precision: z.enum(['exact', 'estimated', 'unknown']), sources: sources.min(1).optional(),

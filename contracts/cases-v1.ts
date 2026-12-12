@@ -5,8 +5,9 @@ export type CaseRole = typeof caseRoles[number];
 export type SourceReference = { kind: 'report' | 'evidence' | 'message'; id: string };
 export type Source = SourceReference | { kind: 'note'; text: string };
 export type Point = { x: number; y: number };
+export type NodeDetail = { text: string } | { latitude: number; longitude: number };
 export type CaseNodeInput = {
-  kind: typeof nodeKinds[number]; label: string; position: Point; sources: Source[];
+  kind: typeof nodeKinds[number]; label: string; position: Point; sources: Source[]; detail?: NodeDetail | null;
 };
 export type CaseEdgeInput = {
   from: string; to: string; kind: typeof relationKinds[number]; rationale: string; sources: Source[];
