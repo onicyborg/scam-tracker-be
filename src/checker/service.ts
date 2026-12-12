@@ -39,6 +39,12 @@ export function createChecker(pool: Pool, redis: Redis, key: Buffer, requestsPer
         reviewedAt: checkerPublications.reviewedAt,
         count: sql<number>`count(${checkerPublications.id}) over ()`.mapWith(Number),
         disputed: sql<boolean | null>`bool_or(${checkerPublications.disputed}) over ()`,
+        official: sql<boolean | null>`bool_or(${checkerPublications.assessment} = 'OFFICIAL_CONFIRMATION') over ()`,
+        publications: sql<string[] | null>`array_agg(${checkerPublications.publicId}::text) filter (where ${checkerPublications.reportId} is not null) over ()`,
+        corroborated: sql<boolean>`exists (select 1 from public.checker_publications a
+          join public.checker_publications b on a.identifier_id=b.identifier_id and a.id<b.id
+          where a.identifier_id=${checkerIdentifiers.id} and a.state='APPROVED' and b.state='APPROVED'
+            and a.source_group<>b.source_group and a.source_proof<>b.source_proof)`,
       }).from(checkerIdentifiers).leftJoin(checkerPublications, and(
         eq(checkerPublications.identifierId, checkerIdentifiers.id),
         eq(checkerPublications.state, 'APPROVED'),
@@ -47,18 +53,21 @@ export function createChecker(pool: Pool, redis: Redis, key: Buffer, requestsPer
         eq(checkerIdentifiers.namespace, namespace),
         eq(checkerIdentifiers.keyVersion, 1),
         eq(checkerIdentifiers.digest, identifierDigest(key, type, namespace, value)),
-      )).orderBy(desc(checkerPublications.reviewedAt), desc(checkerPublications.id)).limit(1);
+      )).orderBy(desc(sql`coalesce(${checkerPublications.assessment} = 'OFFICIAL_CONFIRMATION', false)`),
+        desc(checkerPublications.reviewedAt), desc(checkerPublications.id)).limit(1);
       if (match?.conflicted) return { status: 'AMBIGUOUS_MATCH' };
       if (!match?.assessment || match.summary === null || !match.reviewedAt) return { status: 'NO_REPORTS_FOUND' };
+      const status = match.official ? 'OFFICIAL_CONFIRMATION' : match.corroborated ? 'CORROBORATED' : 'REPORTED';
       return {
-        status: match.assessment,
+        status,
         matchType: 'EXACT_SCOPED_IDENTIFIER',
         display: { type, maskedIdentifier: (type === 'QRIS' ? 'ID' : '') + '••••' + value.slice(-4) },
         approvedReportCount: match.count,
-        corroboration: match.assessment === 'REPORTED' ? 'NOT_ESTABLISHED' : 'ESTABLISHED',
+        corroboration: match.corroborated ? 'ESTABLISHED' : 'NOT_ESTABLISHED',
         hasActiveDispute: match.disputed === true,
         reviewedAt: match.reviewedAt.toISOString(),
         summary: match.summary,
+        ...(match.publications ? { publications: match.publications.slice(0, 30) } : {}),
         disclaimerCode: 'ALLEGATION_NOT_VERDICT',
       };
     },

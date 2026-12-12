@@ -18,5 +18,6 @@ export type CheckerResult =
       hasActiveDispute: boolean;
       reviewedAt: string;
       summary: string;
+      publications?: string[];
       disclaimerCode: 'ALLEGATION_NOT_VERDICT' }
   | { status: 'INVALID_INPUT' | 'UNSUPPORTED_QR' | 'INSUFFICIENT_IDENTIFIER' | 'AMBIGUOUS_MATCH' | 'NO_REPORTS_FOUND' | 'SERVICE_UNAVAILABLE' | 'RATE_LIMITED' };

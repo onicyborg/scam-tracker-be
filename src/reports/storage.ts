@@ -32,10 +32,10 @@ export function makeReportStorage(config: z.infer<typeof storageSettings>) {
         if (object.Metadata?.sha256 !== checksum || object.ContentLength !== bytes.length || object.ContentType !== mime) throw cause;
       }
     },
-    async access(key: string) {
+    async access(key: string, disposition: 'attachment' | 'inline' = 'attachment') {
       return getSignedUrl(client, new GetObjectCommand({
         Bucket: config.R2_BUCKET, Key: key, ResponseCacheControl: 'no-store',
-        ResponseContentDisposition: 'attachment',
+        ResponseContentDisposition: disposition,
       }), { expiresIn: 60 });
     },
   };

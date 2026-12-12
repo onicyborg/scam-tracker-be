@@ -29,6 +29,48 @@
       "when": 1796998751852,
       "tag": "0003_evidence_redaction",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797006683462,
+      "tag": "0004_moderation_operations",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797006696237,
+      "tag": "0005_draft_retention",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797007097745,
+      "tag": "0006_dispute_evidence",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797007338457,
+      "tag": "0007_publication_review_reference",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797007679294,
+      "tag": "0008_evidence_request_correlation",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797007832432,
+      "tag": "0009_protect_active_evidence_uploads",
+      "breakpoints": true
     }
   ]
 }

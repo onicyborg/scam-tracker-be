@@ -53,6 +53,7 @@ export type ReportView = {
   updatedAt: string;
   expiresAt: string | null;
   evidence?: ReportEvidence[];
+  reviewRequest?: string;
 };
 
 export const redactionJob = 'redact-evidence-v1';

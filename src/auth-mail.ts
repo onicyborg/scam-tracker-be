@@ -1,11 +1,14 @@
 import type { AuthMail } from './auth';
 
 export function resendAuthMail(apiKey: string, from: string) {
-  return async ({ to, kind, url, deliveryId }: AuthMail) => {
+  return async ({ to, kind, url, deliveryId, expiresOn }: AuthMail) => {
     const content = {
       verify: ['Verifikasi email ScamTracker', 'Verifikasi alamat email kamu melalui tautan berikut.'],
       reset: ['Atur ulang kata sandi ScamTracker', 'Atur ulang kata sandi kamu melalui tautan berikut.'],
       change: ['Konfirmasi email baru ScamTracker', 'Konfirmasi penggantian email melalui tautan berikut.'],
+      dispute: ['Akses sanggahan ScamTracker', 'Buka tautan ini untuk melanjutkan sanggahan. Tautan berlaku 15 menit dan hanya bisa dipakai sekali.'],
+      notice: ['Pemberitahuan ScamTracker', 'Masuk untuk membaca pemberitahuan baru.'],
+      'draft-expiring': ['Pengingat draft ScamTracker', 'Draft yang tidak diperbarui akan kedaluwarsa pada ' + (expiresOn ?? 'tanggal yang tercantum di akun') + '. Masuk untuk melihat atau memperbarui draft.'],
       changed: ['Email ScamTracker telah diganti', 'Jika kamu tidak meminta perubahan ini, hubungi dukungan.'],
     }[kind];
     const response = await fetch('https://api.resend.com/emails', {

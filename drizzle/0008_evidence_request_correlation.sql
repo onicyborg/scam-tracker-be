@@ -1,0 +1,1 @@
+ALTER TABLE "report_outbox" ADD COLUMN "request_id" uuid;

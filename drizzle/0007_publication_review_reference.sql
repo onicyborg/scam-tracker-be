@@ -1,0 +1,1 @@
+ALTER TABLE "checker_publications" ADD COLUMN "approval_review_id" uuid;

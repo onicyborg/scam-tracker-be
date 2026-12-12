@@ -22,6 +22,9 @@ import { createChecker } from './checker/service';
 import { createReports } from './reports/service';
 import { reportRoutes } from './reports/routes';
 import { makeReportStorage, storageSettings } from './reports/storage';
+import { operationsRoutes } from './operations/routes';
+import { operationsAccess } from './operations/access';
+import { startNoticeMail } from './operations/notice-mail';
 
 const logger = pino();
 
@@ -82,12 +85,21 @@ async function main() {
   if (storage && (!storage.success || !account || !auth || !vault || !config.IDENTIFIER_HMAC_KEY)) {
     throw new Error('Invalid configuration: reports require R2, account auth, and identifier key');
   }
-  const reportsHandler = storage?.success && account && auth && vault && config.IDENTIFIER_HMAC_KEY
+  const reportStorage = storage?.success ? makeReportStorage(storage.data) : undefined;
+  const access = process.env.OPERATIONS_ENABLED === 'true' && redis && account && config.IDENTIFIER_HMAC_KEY
+    ? operationsAccess(redis, Buffer.from(config.IDENTIFIER_HMAC_KEY, 'hex'), account.APP_ORIGIN, sendEmail, process.env.TURNSTILE_SECRET_KEY) : undefined;
+  const reportsHandler = reportStorage && account && auth && vault && config.IDENTIFIER_HMAC_KEY
     ? reportRoutes(account.APP_ORIGIN, auth.auth, vault,
-      createReports(pool, makeReportStorage(storage.data), Buffer.from(config.IDENTIFIER_HMAC_KEY, 'hex')))
+      createReports(pool, reportStorage, Buffer.from(config.IDENTIFIER_HMAC_KEY, 'hex')), access)
     : undefined;
+  const operationsHandler = reportStorage && account && vault && auth && access
+    ? operationsRoutes(account.APP_ORIGIN, pool, vault, auth.auth, access, reportStorage)
+    : undefined;
+  if (operationsHandler && process.env.OPERATIONS_ENABLED === 'true' && process.env.NODE_ENV === 'production' && !process.env.TURNSTILE_SECRET_KEY) {
+    throw new Error('Invalid configuration: operations require Turnstile in production');
+  }
   const { publicApp, internalApp } = await createApps({
-    checker, reportsHandler,
+    checker, reportsHandler, operationsHandler: process.env.OPERATIONS_ENABLED === 'true' ? operationsHandler : undefined,
     async ready() {
       await pool.query('select 1');
       if (vault) await vault.query('select 1 from identity_vault.users limit 1');
@@ -101,8 +113,11 @@ async function main() {
     account && vault && auth ? staffVaultRoutes(account.APP_ORIGIN, vault, auth) : undefined,
     vault ? createPublicProfile(vault) : undefined);
   await Promise.all([publicApp.listen(3001, '0.0.0.0'), internalApp.listen(3002, '0.0.0.0')]);
+  const closeNotices = operationsHandler && process.env.OPERATIONS_ENABLED === 'true' && vault && account && auth
+    ? startNoticeMail(pool, vault, auth.identity, account.APP_ORIGIN, sendEmail, logger) : undefined;
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     process.once(signal, async () => {
+      await closeNotices?.();
       await Promise.all([publicApp.close(), internalApp.close()]);
       if (processMail) clearInterval(processMail);
       redis?.disconnect();
