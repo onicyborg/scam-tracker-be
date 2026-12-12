@@ -28,6 +28,11 @@ import { operationsAccess } from './operations/access';
 import { caseIdentity, caseRoutes } from './cases/routes';
 import { createCases } from './cases/service';
 import { attachCaseSocket } from './cases/socket';
+import { phase07Routes, internalExportRoutes } from './phase07-routes';
+import { createForum } from './community/service';
+import { createIncidentMap } from './maps/service';
+import { createExports } from './exports/service';
+import { exportQueue } from '../contracts/phase07-v1';
 import { startNoticeMail } from './operations/notice-mail';
 
 const logger = pino();
@@ -109,7 +114,24 @@ async function main() {
     async publish(caseId) { await caseSocket?.publish(caseId); },
     async revoke(caseId, userId) { await caseSocket?.revoke(caseId, userId); },
   }, access?.reserve) : undefined;
+  const exportToken = process.env.EXPORT_WORKER_TOKEN;
+  if (exportToken && (!reportStorage || exportToken.length < 32)) throw new Error('Invalid configuration: exports require private storage and EXPORT_WORKER_TOKEN');
+  const exportService = exportToken && reportStorage ? createExports(pool, reportStorage) : undefined;
+  const exportJobs = exportService ? new Queue(exportQueue, {
+    connection: { ...redisConnection(config.REDIS_URL), maxRetriesPerRequest: 1, enableOfflineQueue: false },
+  }) : undefined;
+  exportJobs?.on('error', () => logger.error('Export queue unavailable'));
+  let activeDispatch: Promise<void> | undefined;
+  const dispatchTimer = exportJobs && exportService ? setInterval(() => {
+    if (activeDispatch) return;
+    activeDispatch = exportService.dispatch(exportJobs).catch(() => logger.error('Export dispatch unavailable'))
+      .finally(() => { activeDispatch = undefined; });
+  }, 1500).unref() : undefined;
   const { publicApp, internalApp } = await createApps({
+    phase07Handler: auth && account && vault
+      ? phase07Routes(account.APP_ORIGIN, auth.auth, vault, createForum(pool), createIncidentMap(pool), exportService, access?.reserve)
+      : undefined,
+    internalExportHandler: exportToken && exportService ? internalExportRoutes(exportToken, exportService) : undefined,
     casesHandler,
     metrics: operationsHandler ? () => operationsMetrics(pool) : undefined,
     checker, trustedProxyIps: config.TRUSTED_PROXY_IPS, reportsHandler, operationsHandler: process.env.OPERATIONS_ENABLED === 'true' ? operationsHandler : undefined,
@@ -133,6 +155,9 @@ async function main() {
     ? startNoticeMail(pool, vault, auth.identity, account.APP_ORIGIN, sendEmail, logger) : undefined;
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     process.once(signal, async () => {
+      if (dispatchTimer) clearInterval(dispatchTimer);
+      await activeDispatch;
+      await exportJobs?.close();
       await closeNotices?.();
       caseSocket?.close();
       await Promise.all([publicApp.close(), internalApp.close()]);

@@ -15,6 +15,7 @@ import type { Checker } from './checker/service';
 import { documentReportRoutes } from './reports/routes';
 import { documentOperations } from './operations/routes';
 import { documentCases } from './cases/routes';
+import { documentPhase07 } from './phase07-routes';
 
 export interface Dependencies {
   ready(): Promise<void>;
@@ -25,6 +26,8 @@ export interface Dependencies {
   reportsHandler?: RequestHandler;
   operationsHandler?: RequestHandler;
   casesHandler?: RequestHandler;
+  phase07Handler?: RequestHandler;
+  internalExportHandler?: RequestHandler;
 }
 
 const dependencies = Symbol('dependencies');
@@ -117,15 +120,18 @@ export async function createApps(deps: Dependencies, authHandler?: RequestHandle
   if (deps.reportsHandler) publicApp.use('/api/v1', deps.reportsHandler);
   if (deps.operationsHandler) publicApp.use('/api/v1', deps.operationsHandler);
   if (deps.casesHandler) publicApp.use('/api/v1', deps.casesHandler);
+  if (deps.phase07Handler) publicApp.use('/api/v1', deps.phase07Handler);
   if (authHandler) publicApp.getHttpAdapter().getInstance().all('/api/auth/{*path}', authHandler);
   if (accountHandler) publicApp.use('/api/v1/me', accountHandler);
   if (staffHandler) publicApp.use('/api/v1/admin', staffHandler);
   if (profileHandler) publicApp.getHttpAdapter().getInstance().get('/api/v1/profiles/:id', profileHandler);
   const internalApp = await mount([InternalController], deps);
+  if (deps.internalExportHandler) internalApp.use('/internal', deps.internalExportHandler);
   const openApi = SwaggerModule.createDocument(publicApp, new DocumentBuilder().setTitle('ScamTracker').setVersion('1.0.0').build());
   documentReportRoutes(openApi);
   documentOperations(openApi);
   documentCases(openApi);
+  documentPhase07(openApi);
   return { publicApp, internalApp, openApi };
 }
 

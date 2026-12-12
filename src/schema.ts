@@ -48,3 +48,7 @@ export * from './reports/schema';
 export * from './operations/schema';
 
 export * from './cases/schema';
+
+export * from './community/schema';
+export * from './maps/schema';
+export * from './exports/schema';
