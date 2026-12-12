@@ -53,3 +53,13 @@ Run the application migration, then apply `deploy/cases-grants.sql` as the migra
 Set `CASE_TEST_DATABASE_URL` to a disposable database with application and vault migrations, then run `node --test test/cases/*.test.mjs` after building. Local API ports default to 3001 and 3002 and can be overridden with `API_PORT` and `INTERNAL_PORT`. Use `API_BIND_HOST=127.0.0.1` for an isolated host preview.
 
 Snapshots retain proposals and revisions. Access always uses current case membership and current source permissions. Linking a report or evidence changes neither its ACL nor the original record. Before rollback, switch web and API back to the prior versions together and preserve the additive case tables so the saved snapshots remain available when re-enabled.
+
+## Forum, peta, dan ekspor
+
+Jalankan migrasi aplikasi lalu `deploy/phase07-grants.sql` sebagai role migrasi. Menerbitkan laporan pertama membuat kejadian mandiri dengan wilayah belum diketahui. Moderator dapat menggabungkan laporan dan mengubah wilayah dengan alasan yang masuk audit. Tanggal publikasi pertama tetap berasal dari riwayat persetujuan laporan. Agregat publik hanya memakai publikasi yang masih eligible. Referensi distrik dan batas peta mengikuti ADR-006 di workspace dokumentasi.
+
+Forum menerima teks biasa. Kiriman yang terindikasi berisiko masuk review, termasuk revisi dan kutipan. Diskusi privat tetap memerlukan keanggotaan kasus, termasuk saat ditinjau moderator.
+
+Untuk ekspor, pasang rahasia `EXPORT_WORKER_TOKEN` yang sama di API dan worker. API memakai bucket privat yang sudah dikonfigurasi untuk laporan. `EXPORT_INTERNAL_ORIGIN` di worker mengarah ke listener internal API, misalnya `http://api:3002` pada jaringan Compose. Jangan publikasikan listener internal. Worker menerima ID pekerjaan dari Redis dan mendapat scope objek dari API internal setelah ACL diperiksa ulang. API mengaudit dan menerbitkan tautan 60 detik setelah memeriksa ulang akses pemohon.
+
+Atur lifecycle R2 pada prefix `exports/` dan `dev/exports/` sesuai kebijakan rilis. Permintaan ekspor kedaluwarsa setelah 24 jam pada API. Untuk rollback, rilis kembali image API, FE, dan worker yang kompatibel serta pertahankan tabel dan objek privat untuk pemulihan.

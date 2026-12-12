@@ -8,6 +8,7 @@ import { checkerIdentifiers, checkerPublications } from '../schema';
 import { evidenceRedactions, reportEvidence, reportEvents, reports } from '../reports/schema';
 import { ReportError } from '../reports/service';
 import { disputes, memberNotices, operationsAudit, reportReviews } from './schema';
+import { registerApprovedIncident } from '../maps/service';
 
 export type OperationsDb = ReturnType<typeof drizzle>;
 export type OperationsTx = Parameters<Parameters<OperationsDb['transaction']>[0]>[0];
@@ -158,6 +159,7 @@ export function createReviews(pool: Pool) {
         const version = report.version + 1;
         await tx.update(reports).set({ state, version, updatedAt: now }).where(eq(reports.id, report.id));
         await tx.insert(reportReviews).values({ id: reviewId, reportId: report.id, actorId: staff.id, reportVersion: report.version, decision, reason, checklist });
+        if (decision === 'APPROVE') await registerApprovedIncident(tx, report.id, staff.id);
         await audit(tx, staff, 'REPORT_' + decision, report.publicId, reason, { version });
         await notify(tx, report.ownerId, 'REPORT_REVIEWED', report.publicId, 'review:' + report.id + ':' + version);
         await tx.insert(reportEvents).values({ reportId: report.id, actorId: staff.id, action: decision, version, details: { reason } });

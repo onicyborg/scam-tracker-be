@@ -78,6 +78,20 @@
       "when": 1797049084451,
       "tag": "0010_private_cases",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797051165370,
+      "tag": "0011_community_map_exports",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797051836547,
+      "tag": "0012_location_snapshot",
+      "breakpoints": true
     }
   ]
 }
