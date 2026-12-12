@@ -25,6 +25,9 @@ import { reportRoutes } from './reports/routes';
 import { makeReportStorage, storageSettings } from './reports/storage';
 import { operationsRoutes } from './operations/routes';
 import { operationsAccess } from './operations/access';
+import { caseIdentity, caseRoutes } from './cases/routes';
+import { createCases } from './cases/service';
+import { attachCaseSocket } from './cases/socket';
 import { startNoticeMail } from './operations/notice-mail';
 
 const logger = pino();
@@ -99,7 +102,15 @@ async function main() {
   if (operationsHandler && process.env.OPERATIONS_ENABLED === 'true' && process.env.NODE_ENV === 'production' && !process.env.TURNSTILE_SECRET_KEY) {
     throw new Error('Invalid configuration: operations require Turnstile in production');
   }
+  const cases = account && vault && auth ? createCases(pool) : undefined;
+  const caseAccounts = account && vault && auth ? caseIdentity(vault, auth.auth) : undefined;
+  let caseSocket: ReturnType<typeof attachCaseSocket> | undefined;
+  const casesHandler = cases && account && caseAccounts ? caseRoutes(account.APP_ORIGIN, caseAccounts, cases, {
+    async publish(caseId) { await caseSocket?.publish(caseId); },
+    async revoke(caseId, userId) { await caseSocket?.revoke(caseId, userId); },
+  }, access?.reserve) : undefined;
   const { publicApp, internalApp } = await createApps({
+    casesHandler,
     metrics: operationsHandler ? () => operationsMetrics(pool) : undefined,
     checker, trustedProxyIps: config.TRUSTED_PROXY_IPS, reportsHandler, operationsHandler: process.env.OPERATIONS_ENABLED === 'true' ? operationsHandler : undefined,
     async ready() {
@@ -114,12 +125,16 @@ async function main() {
   }, auth?.handler, accountHandler,
     account && vault && auth ? staffVaultRoutes(account.APP_ORIGIN, vault, auth) : undefined,
     vault ? createPublicProfile(vault) : undefined);
-  await Promise.all([publicApp.listen(3001, '0.0.0.0'), internalApp.listen(3002, '0.0.0.0')]);
+  if (cases && account && caseAccounts) {
+    caseSocket = attachCaseSocket(publicApp.getHttpServer(), account.APP_ORIGIN, cases, caseAccounts.identify);
+  }
+  await Promise.all([publicApp.listen(config.API_PORT, config.API_BIND_HOST), internalApp.listen(config.INTERNAL_PORT, config.API_BIND_HOST)]);
   const closeNotices = operationsHandler && process.env.OPERATIONS_ENABLED === 'true' && vault && account && auth
     ? startNoticeMail(pool, vault, auth.identity, account.APP_ORIGIN, sendEmail, logger) : undefined;
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     process.once(signal, async () => {
       await closeNotices?.();
+      caseSocket?.close();
       await Promise.all([publicApp.close(), internalApp.close()]);
       if (processMail) clearInterval(processMail);
       redis?.disconnect();

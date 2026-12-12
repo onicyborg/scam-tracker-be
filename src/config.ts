@@ -3,6 +3,9 @@ import { z } from 'zod';
 
 const url = (protocols: string[]) => z.string().refine(value => URL.canParse(value) && protocols.includes(new URL(value).protocol));
 const schema = z.object({
+  API_BIND_HOST: z.string().min(1).default('0.0.0.0'),
+  API_PORT: z.coerce.number().int().min(1).max(65535).default(3001),
+  INTERNAL_PORT: z.coerce.number().int().min(1).max(65535).default(3002),
   DATABASE_URL: url(['postgres:', 'postgresql:']),
   REDIS_URL: url(['redis:', 'rediss:']),
   EMAIL_PROVIDER: z.enum(['mock', 'resend']).default('mock'),

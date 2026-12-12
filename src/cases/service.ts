@@ -1,0 +1,260 @@
+import { and, desc, eq, inArray, isNull, lt } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import type { Pool } from 'pg';
+import { v7 } from 'uuid';
+import type { z } from 'zod';
+import type { CaseContent, CaseRole, Source } from '../../contracts/cases-v1';
+import { operationsAudit } from '../operations/schema';
+import { reportEvidence, reports } from '../reports/schema';
+import { ReportError } from '../reports/service';
+import type { addEventInput, canvasInput, createCaseInput, editEventInput } from './input';
+import { canvasSnapshots, caseMembers, investigationCases } from './schema';
+
+export type CaseActor = { id: string; profileId: string; alias: string; verified: boolean };
+type Member = typeof caseMembers.$inferSelect;
+type Case = typeof investigationCases.$inferSelect;
+type Database = ReturnType<typeof drizzle>;
+type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
+
+const viewMember = (member: Member) => ({ id: member.publicUserId, alias: member.alias, role: member.role, accepted: member.accepted });
+
+function find<T extends { id: string }>(items: T[], id: string) {
+  const item = items.find(item => item.id === id);
+  if (!item) throw new ReportError(422, 'CASE_ITEM_NOT_FOUND');
+  return item;
+}
+
+function checkEndpoints(content: CaseContent, from: string, to: string) {
+  if (from === to) throw new ReportError(422, 'CASE_EDGE_INVALID');
+  find(content.nodes, from);
+  find(content.nodes, to);
+}
+
+async function ownedResources(db: Transaction, owner: string, sources: Source[]) {
+  const reportIds = sources.flatMap(source => source.kind === 'report' ? [source.id] : []);
+  const evidenceIds = sources.flatMap(source => source.kind === 'evidence' ? [source.id] : []);
+  const ownedReports = reportIds.length ? await db.select({ id: reports.publicId }).from(reports)
+    .where(and(eq(reports.ownerId, owner), inArray(reports.publicId, reportIds))) : [];
+  const ownedEvidence = evidenceIds.length ? await db.select({ id: reportEvidence.publicId }).from(reportEvidence)
+    .innerJoin(reports, eq(reportEvidence.reportId, reports.id))
+    .where(and(eq(reports.ownerId, owner), inArray(reportEvidence.publicId, evidenceIds),
+      isNull(reportEvidence.disputeId), eq(reportEvidence.state, 'CLEAN'))) : [];
+  const reportSet = new Set(ownedReports.map(row => row.id));
+  const evidenceSet = new Set(ownedEvidence.map(row => row.id));
+  return (source: Source) => source.kind === 'note' || (source.kind === 'report' ? reportSet : evidenceSet).has(source.id);
+}
+
+export function createCases(pool: Pool) {
+  const db = drizzle(pool);
+
+  async function access(tx: Transaction, caseId: string, actorId: string, mode: 'read' | 'edit' | 'owner' | 'accept') {
+    // The case row orders snapshot commits, membership changes and socket delivery.
+    const [current] = await tx.select().from(investigationCases).where(eq(investigationCases.id, caseId))
+      .for(mode === 'read' ? 'share' : 'update');
+    if (!current) throw new ReportError(404, 'CASE_NOT_FOUND');
+    const [member] = await tx.select().from(caseMembers).where(and(eq(caseMembers.caseId, caseId), eq(caseMembers.userId, actorId)));
+    if (!member || (!member.accepted && mode !== 'accept')) throw new ReportError(404, 'CASE_NOT_FOUND');
+    if ((mode === 'edit' && member.role === 'viewer') || (mode === 'owner' && member.role !== 'owner')) {
+      throw new ReportError(403, 'CASE_READ_ONLY');
+    }
+    return { current, member };
+  }
+
+  async function snapshot(tx: Transaction, caseId: string, version: number) {
+    const [row] = await tx.select().from(canvasSnapshots).where(and(eq(canvasSnapshots.caseId, caseId), eq(canvasSnapshots.version, version)));
+    if (!row) throw new ReportError(404, 'CASE_VERSION_NOT_FOUND');
+    return row;
+  }
+
+  async function requireSources(tx: Transaction, actorId: string, sources: Source[]) {
+    if (sources.length > 8) throw new ReportError(422, 'CASE_SOURCE_LIMIT');
+    const mayRead = await ownedResources(tx, actorId, sources);
+    if (!sources.every(mayRead)) throw new ReportError(404, 'CASE_SOURCE_NOT_FOUND');
+  }
+
+  async function change(actorId: string, caseId: string, expected: number, action: string,
+    apply: (tx: Transaction, content: CaseContent) => Promise<void>) {
+    return db.transaction(async tx => {
+      const { current } = await access(tx, caseId, actorId, 'edit');
+      if (current.version !== expected) throw new ReportError(409, 'VERSION_CONFLICT', { currentVersion: current.version });
+      const { content } = await snapshot(tx, caseId, current.version);
+      await apply(tx, content);
+      if (content.nodes.length > 150 || content.edges.length > 300 || content.events.length > 200) {
+        throw new ReportError(422, 'CASE_CONTENT_LIMIT');
+      }
+      const version = current.version + 1;
+      await tx.insert(canvasSnapshots).values({ caseId, version, content, actorId, action });
+      await tx.update(investigationCases).set({ version, updatedAt: new Date() }).where(eq(investigationCases.id, caseId));
+      return { version };
+    });
+  }
+
+  async function audit(tx: Transaction, actorId: string, action: string, current: Case, requestId: string, details: Record<string, unknown>) {
+    await tx.insert(operationsAudit).values({ actorId, action, subject: current.id, requestId, reason: 'Case membership', details });
+  }
+
+  return {
+    async list(actor: CaseActor, before?: string) {
+      const rows = await db.select({ id: investigationCases.id, title: investigationCases.title, version: investigationCases.version,
+        updatedAt: investigationCases.updatedAt, role: caseMembers.role, accepted: caseMembers.accepted })
+        .from(caseMembers).innerJoin(investigationCases, eq(caseMembers.caseId, investigationCases.id))
+        .where(and(eq(caseMembers.userId, actor.id), before ? lt(investigationCases.id, before) : undefined))
+        .orderBy(desc(investigationCases.id)).limit(31);
+      const items = rows.slice(0, 30);
+      return { items, nextCursor: rows.length > 30 ? items.at(-1)?.id : null };
+    },
+    async create(actor: CaseActor, input: z.infer<typeof createCaseInput>) {
+      if (!actor.verified) throw new ReportError(403, 'L2_REQUIRED');
+      return db.transaction(async tx => {
+        const [current] = await tx.insert(investigationCases).values({ ...input, ownerId: actor.id }).returning();
+        await tx.insert(caseMembers).values({ caseId: current.id, userId: actor.id, publicUserId: actor.profileId,
+          alias: actor.alias, role: 'owner', accepted: true });
+        await tx.insert(canvasSnapshots).values({ caseId: current.id, version: current.version, actorId: actor.id,
+          action: 'created', content: { nodes: [], edges: [], events: [] } });
+        return { id: current.id, version: current.version };
+      });
+    },
+    async detail(actorId: string, caseId: string) {
+      return db.transaction(async tx => {
+        const { current, member } = await access(tx, caseId, actorId, 'read');
+        const members = await tx.select().from(caseMembers).where(eq(caseMembers.caseId, caseId)).orderBy(caseMembers.alias);
+        return { id: current.id, title: current.title, description: current.description, version: current.version,
+          role: member.role, members: members.filter(row => member.role === 'owner' || row.accepted)
+            .map(row => ({ ...viewMember(row), isCreator: row.userId === current.ownerId })) };
+      });
+    },
+    async invite(actorId: string, caseId: string, role: CaseRole, candidate: () => Promise<CaseActor | undefined>, requestId: string) {
+      return db.transaction(async tx => {
+        const { current } = await access(tx, caseId, actorId, 'owner');
+        const target = await candidate();
+        if (!target) throw new ReportError(404, 'CASE_INVITEE_NOT_FOUND');
+        if (target.id === current.ownerId || target.id === actorId) throw new ReportError(422, 'CASE_MEMBER_PROTECTED');
+        const members = await tx.select().from(caseMembers).where(eq(caseMembers.caseId, caseId));
+        const previous = members.find(row => row.userId === target.id);
+        if (previous?.role === 'owner' && current.ownerId !== actorId) throw new ReportError(403, 'CASE_MEMBER_PROTECTED');
+        if (!previous && members.length >= 50) throw new ReportError(422, 'CASE_MEMBER_LIMIT');
+        const next = { caseId, userId: target.id, publicUserId: target.profileId, alias: target.alias, role, accepted: previous?.accepted ?? false };
+        await tx.insert(caseMembers).values(next).onConflictDoUpdate({ target: [caseMembers.caseId, caseMembers.userId], set: { role } });
+        await audit(tx, actorId, previous ? 'CASE_ROLE_CHANGED' : 'CASE_INVITED', current, requestId,
+          { member: target.profileId, role, previousRole: previous?.role });
+        return viewMember(next);
+      });
+    },
+    async accept(actorId: string, caseId: string, requestId: string) {
+      return db.transaction(async tx => {
+        const { current, member } = await access(tx, caseId, actorId, 'accept');
+        if (!member.accepted) {
+          await tx.update(caseMembers).set({ accepted: true }).where(and(eq(caseMembers.caseId, caseId), eq(caseMembers.userId, actorId)));
+          await audit(tx, actorId, 'CASE_INVITATION_ACCEPTED', current, requestId, { role: member.role });
+        }
+        return { id: caseId, role: member.role };
+      });
+    },
+    async revoke(actorId: string, caseId: string, publicUserId: string, requestId: string) {
+      return db.transaction(async tx => {
+        const { current } = await access(tx, caseId, actorId, 'owner');
+        const [target] = await tx.select().from(caseMembers).where(and(eq(caseMembers.caseId, caseId), eq(caseMembers.publicUserId, publicUserId)));
+        if (!target) throw new ReportError(404, 'CASE_INVITEE_NOT_FOUND');
+        if (target.userId === current.ownerId || (target.role === 'owner' && actorId !== current.ownerId)) {
+          throw new ReportError(403, 'CASE_MEMBER_PROTECTED');
+        }
+        await tx.delete(caseMembers).where(and(eq(caseMembers.caseId, caseId), eq(caseMembers.userId, target.userId)));
+        await audit(tx, actorId, 'CASE_REVOKED', current, requestId, { member: publicUserId, role: target.role });
+        return target.userId;
+      });
+    },
+    async read(actorId: string, caseId: string, requested?: number) {
+      return db.transaction(async tx => {
+        const { current } = await access(tx, caseId, actorId, 'read');
+        const { content, version } = await snapshot(tx, caseId, requested ?? current.version);
+        const mayRead = await ownedResources(tx, actorId, [...content.nodes, ...content.edges, ...content.events].flatMap(item => item.sources));
+        const project = <T extends { sources: Source[] }>(item: T) => ({
+          ...item, sources: item.sources.filter(mayRead), restrictedSources: item.sources.filter(source => !mayRead(source)).length,
+        });
+        return { version, currentVersion: current.version, nodes: content.nodes.map(project), edges: content.edges.map(project),
+          events: content.events.map(project).sort((a, b) => (a.date ?? '9999').localeCompare(b.date ?? '9999') || a.id.localeCompare(b.id)) };
+      });
+    },
+    async history(actorId: string, caseId: string, before?: number) {
+      return db.transaction(async tx => {
+        await access(tx, caseId, actorId, 'read');
+        const rows = await tx.select({ version: canvasSnapshots.version, action: canvasSnapshots.action, createdAt: canvasSnapshots.createdAt,
+          alias: caseMembers.alias }).from(canvasSnapshots)
+          .leftJoin(caseMembers, and(eq(caseMembers.caseId, canvasSnapshots.caseId), eq(caseMembers.userId, canvasSnapshots.actorId), eq(caseMembers.accepted, true)))
+          .where(and(eq(canvasSnapshots.caseId, caseId), before ? lt(canvasSnapshots.version, before) : undefined))
+          .orderBy(desc(canvasSnapshots.version)).limit(21);
+        return { items: rows.slice(0, 20), nextCursor: rows.length > 20 ? rows[19].version : null };
+      });
+    },
+    editCanvas(actorId: string, caseId: string, input: z.infer<typeof canvasInput>) {
+      return change(actorId, caseId, input.expectedVersion, 'canvas', async (tx, content) => {
+        for (const op of input.operations) {
+          switch (op.type) {
+            case 'addNode':
+              await requireSources(tx, actorId, op.value.sources);
+              content.nodes.push({ ...op.value, id: v7(), status: 'proposal' });
+              break;
+            case 'editNode': {
+              if (op.value.sources) await requireSources(tx, actorId, op.value.sources);
+              Object.assign(find(content.nodes, op.id), op.value);
+              break;
+            }
+            case 'moveNode':
+              find(content.nodes, op.id).position = op.position;
+              break;
+            case 'deleteNode':
+              find(content.nodes, op.id);
+              content.nodes = content.nodes.filter(node => node.id !== op.id);
+              content.edges = content.edges.filter(edge => edge.from !== op.id && edge.to !== op.id);
+              break;
+            case 'addEdge':
+              checkEndpoints(content, op.value.from, op.value.to);
+              await requireSources(tx, actorId, op.value.sources);
+              content.edges.push({ ...op.value, id: v7(), status: 'proposal' });
+              break;
+            case 'editEdge':
+              checkEndpoints(content, op.value.from, op.value.to);
+              if (op.value.sources) await requireSources(tx, actorId, op.value.sources);
+              Object.assign(find(content.edges, op.id), op.value);
+              break;
+            case 'deleteEdge':
+              find(content.edges, op.id);
+              content.edges = content.edges.filter(edge => edge.id !== op.id);
+              break;
+            case 'addSource': {
+              const item = op.target === 'node' ? find(content.nodes, op.id) : find(content.edges, op.id);
+              if (item.sources.length >= 8) throw new ReportError(422, 'CASE_SOURCE_LIMIT');
+              await requireSources(tx, actorId, [op.source]);
+              item.sources.push(op.source);
+              break;
+            }
+          }
+        }
+      });
+    },
+    addEvent(actorId: string, caseId: string, input: z.infer<typeof addEventInput>) {
+      return change(actorId, caseId, input.expectedVersion, 'event_added', async (tx, content) => {
+        await requireSources(tx, actorId, input.event.sources);
+        content.events.push({ ...input.event, id: v7() });
+      });
+    },
+    editEvent(actorId: string, caseId: string, id: string, input: z.infer<typeof editEventInput>) {
+      return change(actorId, caseId, input.expectedVersion, 'event_updated', async (tx, content) => {
+        if (input.event.sources) await requireSources(tx, actorId, input.event.sources);
+        Object.assign(find(content.events, id), input.event);
+      });
+    },
+    deleteEvent(actorId: string, caseId: string, id: string, expectedVersion: number) {
+      return change(actorId, caseId, expectedVersion, 'event_removed', async (_tx, content) => {
+        find(content.events, id);
+        content.events = content.events.filter(event => event.id !== id);
+      });
+    },
+    async withMembership<T>(actorId: string, caseId: string, use: (version: number) => T | Promise<T>) {
+      return db.transaction(async tx => {
+        const { current } = await access(tx, caseId, actorId, 'read');
+        return use(current.version);
+      });
+    },
+  };
+}
