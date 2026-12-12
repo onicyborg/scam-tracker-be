@@ -12,6 +12,8 @@ Sebelum layanan menerima lalu lintas, buat snapshot dan jalankan migrasi sekali 
 
 Jika readiness atau smoke gagal, hentikan promosi lalu lintas. Kembalikan web, API dan worker ke set digest sebelumnya selama kompatibel dengan skema dan job yang masih antre. Jika ada inkompatibilitas skema, gunakan prosedur pemulihan yang disetujui sebelum membuka layanan. Catat waktu mulai, dampak, versi dan hasil smoke.
 
+Mount write hanya untuk direktori sementara dan cache Next.js sesuai compose. Ketiga aplikasi berjalan sebagai UID 1000 dengan semua capability Linux dilepas, `no-new-privileges` aktif, dan root filesystem read-only. Pertahankan database, Redis, ClamAV, serta port internal di jaringan privat. Tinjau hasil scan image dan risiko yang tersisa sebelum promosi.
+
 ## Pemeriksaan rutin
 
 Scrape `/internal/metrics` dari jaringan internal. Contoh konfigurasi Prometheus dan unit test aturan ada di `qa/`. Verifikasi aturan dengan `promtool check rules alerts.yml` dan `promtool test rules alerts.test.yml` dari direktori tersebut. Tetapkan tujuan alert internal dan penanggung jawab sebelum peluncuran. Gunakan log Pino dan korelasikan request ID serta job ID untuk menelusuri kegagalan.
