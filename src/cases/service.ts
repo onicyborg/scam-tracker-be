@@ -148,7 +148,8 @@ export function createCases(pool: Pool) {
         // The root links to the private submission. Its public text comes from the reviewed publication.
         const nodes = content.nodes.map(n => ({ id: n.id, kind: n.kind, position: n.position, status: n.status,
           label: n.sources.some(s => s.kind === 'report') ? 'Laporan awal' : n.kind === 'PERSON' ? 'Pihak yang disebut' : publicText(n.label) }));
-        const edges = content.edges.map(e => ({ id: e.id, kind: e.kind, from: e.from, to: e.to, status: e.status }));
+        const edges = content.edges.map(e => ({ id: e.id, kind: e.kind, from: e.from, to: e.to,
+          fromSide: e.fromSide, toSide: e.toSide, status: e.status }));
         const [request] = actorId ? await tx.select({ status: caseJoinRequests.status }).from(caseJoinRequests)
           .where(and(eq(caseJoinRequests.caseId, caseId), eq(caseJoinRequests.userId, actorId))) : [];
         return { ...published, document: await currentDocument(tx, caseId), nodes, edges, signedIn: !!actorId, requestStatus: request?.status ?? null };

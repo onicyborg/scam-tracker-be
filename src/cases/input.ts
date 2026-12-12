@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { caseRoles, nodeKinds, relationKinds } from '../../contracts/cases-v1';
+import { caseRoles, nodeKinds, nodeSides, relationKinds } from '../../contracts/cases-v1';
 
 export const identifier = z.uuid();
 export const title = z.string().trim().min(1).max(120);
@@ -29,7 +29,8 @@ function validNodeDetail({ kind, detail }: Pick<z.infer<typeof nodeFields>, 'kin
 }
 const node = nodeFields.refine(validNodeDetail, { path: ['detail'] });
 const edge = z.object({
-  from: identifier, to: identifier, kind: z.enum(relationKinds), rationale: z.string().trim().min(1).max(400), sources: sources.min(1),
+  from: identifier, to: identifier, fromSide: z.enum(nodeSides).optional(), toSide: z.enum(nodeSides).optional(),
+  kind: z.enum(relationKinds), rationale: z.string().trim().min(1).max(400), sources: sources.min(1),
 }).strict();
 const event = z.object({
   title, description, date: z.iso.date().nullable(), precision: z.enum(['exact', 'estimated', 'unknown']), sources: sources.min(1),
