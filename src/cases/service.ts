@@ -76,6 +76,7 @@ export function createCases(pool: Pool, storage?: ReportStorage) {
   }
 
   async function requireSources(tx: Transaction, actorId: string, caseId: string, sources: Source[]) {
+    if (sources.length === 0) return;
     if (sources.length > 8) throw new ReportError(422, 'CASE_SOURCE_LIMIT');
     const mayRead = await ownedResources(tx, actorId, caseId, sources);
     if (!sources.every(mayRead)) throw new ReportError(404, 'CASE_SOURCE_NOT_FOUND');
@@ -270,9 +271,10 @@ export function createCases(pool: Pool, storage?: ReportStorage) {
         const { current } = await access(tx, caseId, actorId, 'read');
         const { content, version } = await snapshot(tx, caseId, requested ?? current.version);
         const mayRead = await ownedResources(tx, actorId, caseId, [...content.nodes, ...content.edges, ...content.events].flatMap(item => item.sources));
-        const project = <T extends { sources: Source[] }>(item: T) => ({
-          ...item, sources: item.sources.filter(mayRead), restrictedSources: item.sources.filter(source => !mayRead(source)).length,
-        });
+        const project = <T extends { sources: Source[] }>(item: T) => {
+          const sources = item.sources.filter(mayRead);
+          return { ...item, sources, restrictedSources: item.sources.length - sources.length };
+        };
         return { version, currentVersion: current.version, nodes: content.nodes.map(project), edges: content.edges.map(project),
           events: content.events.map(project).sort((a, b) => (a.date ?? '9999').localeCompare(b.date ?? '9999') || a.id.localeCompare(b.id)) };
       });

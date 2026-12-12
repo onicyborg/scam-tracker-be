@@ -153,9 +153,8 @@ test('case ACL, scoped sources, snapshot conflicts, historical timeline, and liv
     assert(!JSON.stringify(response.body).includes(assets.evidence));
   });
 
-  const edge = { type: 'addEdge', value: { from: v2.nodes[0].id, to: v2.nodes[1].id, kind: 'PAYMENT', rationale: 'Referensi sintetis', sources: [note] } };
+  const edge = { type: 'addEdge', value: { from: v2.nodes[0].id, to: v2.nodes[1].id, kind: 'PAYMENT', rationale: 'Referensi sintetis' } };
   await patch(editor, 2, { ...edge, value: { ...edge.value, to: v7() } }).expect(422);
-  await patch(editor, 2, { ...edge, value: { ...edge.value, sources: [] } }).expect(422);
   const v3Notice = socketEvent(ownerSocket, 'case:version');
   const race = await Promise.all([patch(editor, 2, edge), patch(owner, 2, addNode('Catatan owner', 400))]);
   assert.deepEqual(race.map(response => response.status).sort(), [200, 409]);
@@ -169,6 +168,8 @@ test('case ACL, scoped sources, snapshot conflicts, historical timeline, and liv
   await read(canvas, owner).expect(200).expect(response => {
     assert.equal(response.body.nodes.length, 3);
     assert.equal(response.body.edges[0].status, 'proposal');
+    assert.deepEqual(response.body.edges[0].sources, []);
+    assert.equal(response.body.edges[0].restrictedSources, 0);
     assert.equal(response.body.edges.length, 1);
   });
 
