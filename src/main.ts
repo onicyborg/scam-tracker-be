@@ -169,6 +169,11 @@ async function main() {
 }
 
 void main().catch(error => {
-  logger.error(error instanceof Error && error.message.startsWith('Invalid configuration:') ? error.message : 'API startup failed');
+  const startupError = error as NodeJS.ErrnoException & { port?: number };
+  if (startupError?.code === 'EADDRINUSE') {
+    logger.error({ code: startupError.code, port: startupError.port }, 'API port is already in use');
+  } else {
+    logger.error(error instanceof Error && error.message.startsWith('Invalid configuration:') ? error.message : 'API startup failed');
+  }
   process.exit(1);
 });
