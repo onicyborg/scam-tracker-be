@@ -2,7 +2,7 @@
 
 NestJS/Express API, Drizzle migrations and the local multi-service environment.
 
-Use Node.js 24.14.1 and pnpm 10.33.1. Run `pnpm install --frozen-lockfile`, `pnpm lint`, `pnpm typecheck`, `pnpm build` and `pnpm test`.
+Use Node.js 24.24.0 and pnpm 10.33.1. Run `pnpm install --frozen-lockfile`, `pnpm lint`, `pnpm typecheck`, `pnpm build` and `pnpm test`.
 
 For local development, set up a private `.env` based on `.env.example` and start PostgreSQL and Redis. Run `pnpm run start:dev` to compile TypeScript and restart the API on port 3001 after successful changes. In the frontend repo, set `API_ORIGIN=http://127.0.0.1:3001` in `.env.local` and run `pnpm run dev`. If account verification is enabled, set `APP_ORIGIN` in the backend to the exact frontend URL, such as `http://127.0.0.1:3000`.
 

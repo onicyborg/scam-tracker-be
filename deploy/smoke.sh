@@ -7,8 +7,8 @@ compose() {
 
 cmp ../contracts/echo-v1.json ../../scam-tracker-fe/contracts/echo-v1.json
 cmp ../contracts/smoke-v1.json ../../scam-tracker-worker/contracts/smoke-v1.json
-compose exec -T api pnpm db:migrate
-compose exec -T api pnpm db:check
+compose exec -T api node dist/src/migrate.js app
+compose exec -T api node dist/src/db-check.js
 compose exec -T postgres psql -U scamtracker -d scamtracker -Atc 'select postgis_version()'
 compose exec -T api node -e '
   async function main() {

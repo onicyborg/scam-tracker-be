@@ -1,0 +1,28 @@
+services:
+  api:
+    image: ${SCAMTRACKER_API_IMAGE:?Set the immutable API image ref}
+    env_file:
+      - ${SCAMTRACKER_API_ENV_FILE:?Set the private API env path}
+    ports:
+      - "127.0.0.1:18081:3001"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3002/internal/health/ready').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+    restart: unless-stopped
+  web:
+    image: ${SCAMTRACKER_WEB_IMAGE:?Set the immutable web image ref}
+    environment:
+      API_ORIGIN: http://api:3001
+    ports:
+      - "127.0.0.1:18080:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+  worker:
+    image: ${SCAMTRACKER_WORKER_IMAGE:?Set the immutable worker image ref}
+    env_file:
+      - ${SCAMTRACKER_WORKER_ENV_FILE:?Set the private worker env path}
+    restart: unless-stopped

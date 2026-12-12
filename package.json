@@ -47,5 +47,10 @@
     "db:check": "node dist/src/db-check.js",
     "test:auth-spike": "pnpm db:migrate-vault && node --test test/auth-spike/*.test.mjs",
     "db:migrate-vault": "drizzle-kit migrate --config drizzle.vault.config.ts"
+  },
+  "pnpm": {
+    "overrides": {
+      "esbuild": "0.28.2"
+    }
   }
 }
