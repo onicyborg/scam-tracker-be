@@ -15,6 +15,7 @@ import { createAccountAuth, type AuthMail } from './auth';
 import { resendAuthMail } from './auth-mail';
 import { readAccountConfig, readGowaConfig } from './account-config';
 import { createApps } from './app';
+import { operationsMetrics } from './operations/metrics';
 import { readConfig } from './config';
 import { redisConnection } from './redis';
 import contract from '../contracts/smoke-v1.json';
@@ -99,7 +100,8 @@ async function main() {
     throw new Error('Invalid configuration: operations require Turnstile in production');
   }
   const { publicApp, internalApp } = await createApps({
-    checker, reportsHandler, operationsHandler: process.env.OPERATIONS_ENABLED === 'true' ? operationsHandler : undefined,
+    metrics: operationsHandler ? () => operationsMetrics(pool) : undefined,
+    checker, trustedProxyIps: config.TRUSTED_PROXY_IPS, reportsHandler, operationsHandler: process.env.OPERATIONS_ENABLED === 'true' ? operationsHandler : undefined,
     async ready() {
       await pool.query('select 1');
       if (vault) await vault.query('select 1 from identity_vault.users limit 1');

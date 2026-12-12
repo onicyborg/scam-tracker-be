@@ -119,7 +119,7 @@ export class CheckerController {
     let result: CheckerResult;
     try {
       if (!this.checker) throw new Error('Checker unavailable');
-      const retryAfter = await this.checker.reserve(request.socket.remoteAddress ?? 'unknown');
+      const retryAfter = await this.checker.reserve(request.ip ?? 'unknown');
       if (retryAfter) {
         response.set('Retry-After', String(retryAfter));
         result = { status: 'RATE_LIMITED' };

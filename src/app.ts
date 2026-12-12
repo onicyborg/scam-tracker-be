@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { Body, Controller, Get, HttpCode, Inject, Module, ModuleMetadata, Post, Req, ServiceUnavailableException, BadRequestException } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, Inject, Module, ModuleMetadata, Post, Req, ServiceUnavailableException, BadRequestException } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { ExpressAdapter } from '@nestjs/platform-express';
 import { ApiBody, ApiExcludeController, ApiOkResponse, DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
@@ -19,6 +19,8 @@ export interface Dependencies {
   ready(): Promise<void>;
   enqueue(requestId: string): Promise<string>;
   checker?: Checker;
+  trustedProxyIps?: string[];
+  metrics?(): Promise<string>;
   reportsHandler?: RequestHandler;
   operationsHandler?: RequestHandler;
 }
@@ -61,6 +63,18 @@ class InternalController {
     }
   }
 
+  @Get('metrics')
+  @Header('Content-Type', 'text/plain; version=0.0.4; charset=utf-8')
+  @Header('Cache-Control', 'no-store')
+  async metrics() {
+    try {
+      await this.deps.ready();
+      return await this.deps.metrics?.() ?? 'scamtracker_ready 1\n';
+    } catch {
+      throw new ServiceUnavailableException('Metrics unavailable');
+    }
+  }
+
   @Post('foundation/smoke')
   async enqueue(@Req() req: Request) {
     const requestId = req.res!.locals.requestId as string;
@@ -87,6 +101,7 @@ async function mount(controllers: ModuleMetadata['controllers'], deps: Dependenc
 
 export async function createApps(deps: Dependencies, authHandler?: RequestHandler, accountHandler?: RequestHandler, staffHandler?: RequestHandler, profileHandler?: RequestHandler) {
   const publicApp = await mount([EchoController, CheckerController], deps);
+  if (deps.trustedProxyIps?.length) publicApp.getHttpAdapter().getInstance().set('trust proxy', deps.trustedProxyIps);
   const parseCheckerBody = json({ limit: '4kb' });
   const rejectBody: ErrorRequestHandler = (error, _req, res, _next) => {
     // Express requires four arguments to recognize error middleware.

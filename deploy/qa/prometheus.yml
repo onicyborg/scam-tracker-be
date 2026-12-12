@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 30s
+rule_files:
+  - alerts.yml
+scrape_configs:
+  - job_name: scamtracker
+    metrics_path: /internal/metrics
+    static_configs:
+      - targets: [api:3002]

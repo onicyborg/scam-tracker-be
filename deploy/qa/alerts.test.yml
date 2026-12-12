@@ -1,0 +1,27 @@
+rule_files:
+  - alerts.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'scamtracker_review_backlog'
+        values: '5+0x14'
+      - series: 'scamtracker_review_oldest_seconds'
+        values: '86500+30x14'
+      - series: 'scamtracker_scan_failed'
+        values: '0+1x14'
+      - series: 'up{job="scamtracker",instance="api:3002"}'
+        values: '0+0x14'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: ScamTrackerReviewBacklogOld
+        exp_alerts:
+          - exp_labels: {severity: warning}
+      - eval_time: 7m
+        alertname: ScamTrackerEvidenceScanFailed
+        exp_alerts:
+          - exp_labels: {severity: warning}
+      - eval_time: 7m
+        alertname: ScamTrackerApiUnavailable
+        exp_alerts:
+          - exp_labels: {severity: critical, job: scamtracker, instance: "api:3002"}
