@@ -54,6 +54,12 @@ export function caseRoutes(origin: string, identity: Identity, service: ReturnTy
     res.locals.actor = actor;
     next();
   };
+  router.get('/cases/public', async (req, res) => {
+    res.set('Cache-Control', 'no-store').json(await service.publicList(input(identifier.optional(), req.query.before)));
+  });
+  router.get('/cases/public/:id', async (req, res) => {
+    res.set('Cache-Control', 'no-store').json(await service.publicRoom(input(identifier, req.params.id), (await identity.identify(req.headers))?.id));
+  });
   router.use('/cases', authorize, json({ limit: '32kb' }));
   router.get('/cases', async (req, res) => {
     res.json(await service.list(res.locals.actor, input(identifier.optional(), req.query.before)));
@@ -72,6 +78,14 @@ export function caseRoutes(origin: string, identity: Identity, service: ReturnTy
     await limit?.('case-invite', actorId, 30);
     res.json(await service.invite(actorId, input(identifier, req.params.id), role, () => identity.byAlias(alias), res.locals.requestId));
   });
+  router.post('/cases/:id/requests', async (req, res) => {
+    await limit?.('case-request', res.locals.actor.id, 30);
+    res.json(await service.requestJoin(res.locals.actor, input(identifier, req.params.id)));
+  });
+  router.post('/cases/:id/requests/:memberId', async (req, res) => {
+    const { approve } = input(z.object({ approve: z.boolean() }).strict(), req.body);
+    res.json(await service.decideJoin(res.locals.actor.id, input(identifier, req.params.id), input(identifier, req.params.memberId), approve, res.locals.requestId));
+  });
   router.post('/cases/:id/invitation', async (req, res) => {
     res.json(await service.accept(res.locals.actor.id, input(identifier, req.params.id), res.locals.requestId));
   });
@@ -83,6 +97,14 @@ export function caseRoutes(origin: string, identity: Identity, service: ReturnTy
   });
   router.get('/cases/:id/canvas', async (req, res) => {
     res.json(await service.read(res.locals.actor.id, input(identifier, req.params.id), input(queryVersion, req.query.version)));
+  });
+  router.get('/cases/:id/document', async (req, res) => {
+    res.json(await service.document(res.locals.actor.id, input(identifier, req.params.id)));
+  });
+  router.post('/cases/:id/document', async (req, res) => {
+    const body = input(z.object({ version: z.number().int().min(0), canvasVersion: version, summary: z.string().trim().min(1).max(3000),
+      items: z.array(identifier).max(650) }).strict(), req.body);
+    res.json(await service.publishDocument(res.locals.actor.id, input(identifier, req.params.id), body));
   });
   router.get('/cases/:id/history', async (req, res) => {
     res.json(await service.history(res.locals.actor.id, input(identifier, req.params.id), input(queryVersion, req.query.before)));
@@ -129,10 +151,13 @@ export function caseRoutes(origin: string, identity: Identity, service: ReturnTy
 
 export function documentCases(document: OpenAPIObject) {
   const routes = [
+    ['get', '/public', 'Browse published cases', 200], ['get', '/public/{id}', 'Read the public case projection', 200],
     ['get', '', 'List cases and invitations', 200], ['post', '', 'Create a private case', 201],
     ['get', '/{id}', 'Read the case and its membership', 200], ['post', '/{id}/members', 'Invite a member or change their role', 200],
+    ['post','/{id}/requests','Request membership in a published case',200], ['post','/{id}/requests/{memberId}','Decide a membership request',200],
     ['post', '/{id}/invitation', 'Accept an invitation', 200], ['delete', '/{id}/members/{memberId}', 'Revoke membership or an invitation', 200],
     ['get', '/{id}/canvas', 'Read a versioned snapshot', 200], ['patch', '/{id}/canvas', 'Apply proposal operations atomically', 200],
+    ['get','/{id}/document','Read the official case report',200], ['post','/{id}/document','Set a reviewed report version',200],
     ['get', '/{id}/history', 'Read snapshot history', 200], ['get', '/{id}/events', 'Read sourced timeline events', 200],
     ['post', '/{id}/events', 'Add a sourced event', 201], ['patch', '/{id}/events/{eventId}', 'Revise a timeline event', 200],
     ['delete', '/{id}/events/{eventId}', 'Remove an event in a new snapshot', 200],

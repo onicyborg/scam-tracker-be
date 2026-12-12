@@ -11,9 +11,13 @@ import { draftInput, normalizeTarget } from './draft';
 import { evidenceRedactions, reportContributions, reportEvents, reportEvidence, reportOutbox, reports, reportSubmissions } from './schema';
 import type { ReportStorage } from './storage';
 
+import { forumPosts, forumRevisions } from '../community/schema';
+import { canvasSnapshots, caseMembers, investigationCases } from '../cases/schema';
+import { v7 } from 'uuid';
+
 const dayMs = 86_400_000;
 const editStates = new Set(['DRAFT', 'NEEDS_EVIDENCE', 'APPROVED']);
-export type ReportActor = { id: string; verifiedSince: Date | null };
+export type ReportActor = { id: string; alias: string; profileId: string; verifiedSince: Date | null };
 
 export class ReportError extends Error {
   constructor(public status: number, public code: string, public details?: Record<string, unknown>) { super(code); }
@@ -38,7 +42,7 @@ function schedule(now: Date) {
 }
 
 function view(row: typeof reports.$inferSelect): ReportView {
-  return { id: row.publicId, version: row.version, state: row.state, fields: row.fields,
+  return { id: row.publicId, caseId: row.caseId, version: row.version, state: row.state, fields: row.fields,
     updatedAt: row.updatedAt.toISOString(), expiresAt: row.expiresAt?.toISOString() ?? null };
 }
 
@@ -198,8 +202,23 @@ export function createReports(pool: Pool, storage: ReportStorage, lookupKey: Buf
 
         const { type, namespace } = row.fields.target;
         await tx.insert(checkerIdentifiers).values({ type, namespace, digest: row.targetDigest }).onConflictDoNothing();
-        const result = { id: row.publicId, version: row.version + 1, state: 'PENDING_REVIEW' as const };
-        await tx.update(reports).set({ version: result.version, state: result.state, updatedAt: now, expiresAt: null, remindAt: null,
+        let caseId = row.caseId;
+        if (!caseId) {
+          const description = row.fields.chronology!.trim();
+          const title = description.slice(0, 100);
+          const [created] = await tx.insert(investigationCases).values({ ownerId: actor.id, title, description }).returning();
+          caseId = created.id;
+          await tx.insert(forumPosts).values({ id: caseId, caseId, authorId: actor.id, alias: actor.alias, publicVersion: 1 });
+          await tx.insert(forumRevisions).values({ postId: caseId, version: 1, title: 'Diskusi kasus',
+            body: 'Ruang diskusi dibuka saat laporan dikirim.', state: 'VISIBLE' });
+          await tx.insert(caseMembers).values({ caseId, userId: actor.id, publicUserId: actor.profileId,
+            alias: actor.alias, role: 'owner', accepted: true });
+          await tx.insert(canvasSnapshots).values({ caseId, version: created.version, actorId: actor.id, action: 'created',
+            content: { nodes: [{ id: v7(), kind: 'EVENT', label: title, position: { x: 0, y: 0 },
+              status: 'proposal', sources: [{ kind: 'report', id: row.publicId }] }], edges: [], events: [] } });
+        }
+        const result = { id: row.publicId, caseId, version: row.version + 1, state: 'PENDING_REVIEW' as const };
+        await tx.update(reports).set({ caseId, version: result.version, state: result.state, updatedAt: now, expiresAt: null, remindAt: null,
           firstSubmittedAt: row.firstSubmittedAt ?? now }).where(eq(reports.id, row.id));
         await tx.insert(reportSubmissions).values({ ownerId: actor.id, key, requestHash: digest, result, day, agreementVersion, acceptedAt: now });
         await tx.insert(reportEvents).values({ reportId: row.id, actorId: actor.id, action: 'SUBMITTED', version: result.version,

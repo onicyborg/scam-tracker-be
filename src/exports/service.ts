@@ -77,6 +77,7 @@ async function collectEvidence(tx: AppTx, request: Pick<Export, 'originals' | 'r
 }
 
 function exportDocument(request: Export, content: CaseContent, title: string, evidence: ExportEvidence[]): ExportDocument {
+  const findingStatus = { proposal: 'Proposal', approved: 'Disetujui', clarification: 'Perlu klarifikasi' };
   const rows: ExportSection[] = [];
   const nodeIds = new Map(content.nodes.map((node, index) => [node.id, 'N' + (index + 1)]));
   const sources = (items: Source[]) => items.map(source => {
@@ -84,13 +85,14 @@ function exportDocument(request: Export, content: CaseContent, title: string, ev
       const found = evidence.findIndex(item => item.id === source.id);
       return found === -1 ? 'Bukti terbatas' : 'Bukti ' + (found + 1);
     }
+    if (source.kind === 'message') return 'Pesan diskusi kasus';
     if (source.kind === 'report') return 'Rujukan laporan';
     return request.originals && 'text' in source ? source.text : 'Catatan disamarkan';
   }).join(' | ');
   content.nodes.forEach(node => rows.push({ id: nodeIds.get(node.id)!, kind: node.kind,
-    label: request.originals ? node.label : '', status: 'Proposal', date: '', from: '', to: '', x: node.position.x, y: node.position.y, sources: sources(node.sources) }));
+    label: request.originals ? node.label : '', status: findingStatus[node.status], date: '', from: '', to: '', x: node.position.x, y: node.position.y, sources: sources(node.sources) }));
   content.edges.forEach((edge, index) => rows.push({ id: 'R' + (index + 1), kind: edge.kind,
-    label: request.originals ? edge.rationale : '', status: 'Proposal', date: '',
+    label: request.originals ? edge.rationale : '', status: findingStatus[edge.status], date: '',
     from: nodeIds.get(edge.from) ?? '', to: nodeIds.get(edge.to) ?? '', sources: sources(edge.sources) }));
   const dates = [...content.events].sort((a, b) => (a.date ?? '9999').localeCompare(b.date ?? '9999') || a.id.localeCompare(b.id));
   dates.forEach((event, index) => rows.push({ id: 'K' + (index + 1), kind: 'Kejadian',

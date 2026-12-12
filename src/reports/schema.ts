@@ -3,6 +3,8 @@ import { index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, un
 import { v7 } from 'uuid';
 import type { ReportFields } from '../../contracts/reports-v1';
 
+import { investigationCases } from '../cases/schema';
+
 const dates = (name: string) => timestamp(name, { withTimezone: true });
 const id = () => uuid().primaryKey().$defaultFn(v7);
 export const reportStatus = pgEnum('report_status', ['DRAFT','PENDING_REVIEW','NEEDS_EVIDENCE','APPROVED','REJECTED','RETRACTED']);
@@ -11,6 +13,7 @@ export const evidenceStatus = pgEnum('report_evidence_status', ['AWAITING_UPLOAD
 export const reports = pgTable('reports', {
   id: id(),
   publicId: uuid('public_id').defaultRandom().notNull().unique(),
+  caseId: uuid('case_id').unique().references(() => investigationCases.id),
   ownerId: uuid('owner_id').notNull(),
   version: integer().notNull().default(1),
   state: reportStatus().notNull().default('DRAFT'),

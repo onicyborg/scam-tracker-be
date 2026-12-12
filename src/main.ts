@@ -84,7 +84,7 @@ async function main() {
         return { status: 'active', messageId };
       },
     }),
-    emailChange,
+    emailChange, async id => (await vault.query<{role: string}>('select role from identity_vault.staff_roles where user_id=$1',[id])).rows[0]?.role,
   ) : undefined;
   const queue = new Queue(contract.queue, {
     connection: { ...redisConnection(config.REDIS_URL), maxRetriesPerRequest: 1, enableOfflineQueue: false }
@@ -129,7 +129,7 @@ async function main() {
   }, 1500).unref() : undefined;
   const { publicApp, internalApp } = await createApps({
     phase07Handler: auth && account && vault
-      ? phase07Routes(account.APP_ORIGIN, auth.auth, vault, createForum(pool), createIncidentMap(pool), exportService, access?.reserve)
+      ? phase07Routes(account.APP_ORIGIN, auth.auth, vault, createForum(pool, reportStorage), createIncidentMap(pool), exportService, access?.reserve)
       : undefined,
     internalExportHandler: exportToken && exportService ? internalExportRoutes(exportToken, exportService) : undefined,
     casesHandler,

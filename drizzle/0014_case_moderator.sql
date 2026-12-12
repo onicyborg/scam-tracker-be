@@ -1,0 +1,1 @@
+ALTER TYPE "public"."case_role" ADD VALUE 'moderator';

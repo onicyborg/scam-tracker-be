@@ -8,6 +8,7 @@ const description = z.string().trim().max(2000);
 const position = z.object({ x: z.number().min(-100000).max(100000), y: z.number().min(-100000).max(100000) }).strict();
 const source = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('note'), text: z.string().trim().min(1).max(240) }).strict(),
+  z.object({ kind: z.literal('message'), id: identifier }).strict(),
   z.object({ kind: z.literal('report'), id: identifier }).strict(),
   z.object({ kind: z.literal('evidence'), id: identifier }).strict(),
 ]);
@@ -37,6 +38,7 @@ export const canvasInput = z.object({
     z.object({ type: z.literal('addEdge'), value: edge }).strict(),
     z.object({ type: z.literal('editEdge'), id: identifier, value: edgeUpdate }).strict(),
     z.object({ type: z.literal('deleteEdge'), id: identifier }).strict(),
+    z.object({ type: z.literal('review'), target: z.enum(['node', 'edge']), id: identifier, status: z.enum(['approved', 'clarification']) }).strict(),
     z.object({ type: z.literal('addSource'), target: z.enum(['node', 'edge']), id: identifier, source }).strict(),
   ])).min(1).max(30),
 }).strict();

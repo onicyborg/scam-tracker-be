@@ -12,7 +12,8 @@ const verification = z.object({ challengeId: z.uuid(), otp: z.string().regex(/^\
 
 export function accountRoutes(origin: string, auth: ReturnType<typeof createAccountAuth>['auth'],
   phone: ReturnType<typeof createPhoneVerification>,
-  emailChange: ReturnType<typeof createEmailChange>) {
+  emailChange: ReturnType<typeof createEmailChange>,
+  staffRole?: (id: string) => Promise<string | undefined>) {
   const router = Router();
   router.use(json({ limit: '8kb' }));
   router.all(/.*/, async (req, res, next) => {
@@ -63,6 +64,7 @@ export function accountRoutes(origin: string, auth: ReturnType<typeof createAcco
       } else if (req.method === 'GET') {
         const contact = await phone.status(userId);
         res.json({
+          staffRole: !current.session.recoveryRequired && current.user.twoFactorEnabled ? await staffRole?.(userId) : undefined,
           alias: current.user.name, emailVerified: current.user.emailVerified,
           twoFactorEnabled: current.user.twoFactorEnabled,
           recoveryRequired: current.session.recoveryRequired, phone: contact,

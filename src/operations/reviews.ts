@@ -8,6 +8,7 @@ import { checkerIdentifiers, checkerPublications } from '../schema';
 import { evidenceRedactions, reportEvidence, reportEvents, reports } from '../reports/schema';
 import { ReportError } from '../reports/service';
 import { disputes, memberNotices, operationsAudit, reportReviews } from './schema';
+import { forumPosts, forumRevisions } from '../community/schema';
 import { registerApprovedIncident } from '../maps/service';
 
 export type OperationsDb = ReturnType<typeof drizzle>;
@@ -36,7 +37,7 @@ const officialSummaries = {
 };
 
 function view(row: typeof reports.$inferSelect) {
-  return { id: row.publicId, state: row.state, version: row.version, fields: row.fields,
+  return { id: row.publicId, caseId: row.caseId, state: row.state, version: row.version, fields: row.fields,
     updatedAt: row.updatedAt.toISOString(), expiresAt: null };
 }
 
@@ -86,7 +87,11 @@ export function createReviews(pool: Pool) {
         if (proof.redaction && proof.redactionState) item.redactions.push({ id: proof.redaction, status: proof.redactionState });
         byEvidence.set(proof.id, item);
       }
-      return { ...view(row), publication, publicPreview: publicSummary, proofs: [...byEvidence.values()] };
+      const discussion = row.caseId ? await db.select({ id: forumPosts.id, alias: forumPosts.alias, body: forumRevisions.body,
+        createdAt: forumPosts.createdAt }).from(forumPosts).innerJoin(forumRevisions,and(eq(forumRevisions.postId,forumPosts.id),
+          eq(forumRevisions.version,forumPosts.publicVersion))).where(and(eq(forumPosts.threadId,row.caseId),isNull(forumPosts.hiddenAt)))
+          .orderBy(desc(forumPosts.id)).limit(50) : [];
+      return { ...view(row), discussion, publication, publicPreview: publicSummary, proofs: [...byEvidence.values()] };
     },
     async decide(staff: StaffActor, id: string, input: Review) {
       return db.transaction(async tx => {

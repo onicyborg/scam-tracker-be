@@ -34,3 +34,37 @@ export const canvasSnapshots = pgTable('canvas_snapshots', {
   action: text().notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, table => [primaryKey({ columns: [table.caseId, table.version] })]);
+
+export const caseJoinRequests = pgTable('case_join_requests', {
+  caseId: uuid('case_id').notNull().references(() => investigationCases.id),
+  userId: uuid('user_id').notNull(),
+  publicUserId: uuid('public_user_id').notNull(),
+  alias: text().notNull(),
+  status: text().$type<'pending' | 'approved' | 'rejected'>().notNull().default('pending'),
+}, table => [primaryKey({ columns: [table.caseId, table.userId] })]);
+
+export type CaseDocument = {
+  summary: string;
+  findings: { id: string; label: string; status: string; sources: string[] }[];
+  chronology: { id: string; title: string; date: string | null }[];
+};
+export const caseDocuments = pgTable('case_documents', {
+  caseId: uuid('case_id').notNull().references(() => investigationCases.id),
+  version: integer().notNull(),
+  canvasVersion: integer('canvas_version').notNull(),
+  authorId: uuid('author_id').notNull(),
+  content: jsonb().$type<CaseDocument>().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, table => [primaryKey({ columns: [table.caseId, table.version] })]);
+
+export const caseMerges = pgTable('case_merges', {
+  id: uuid().primaryKey().$defaultFn(v7),
+  first: uuid().notNull().references(() => investigationCases.id),
+  second: uuid().notNull().references(() => investigationCases.id),
+  proposer: uuid().notNull(),
+  reason: text().notNull(),
+  firstApproved: boolean('first_approved').notNull().default(false),
+  secondApproved: boolean('second_approved').notNull().default(false),
+  rejected: boolean().notNull().default(false),
+  mergedId: uuid('merged_id').references(() => investigationCases.id),
+}, t => [index('merge_first').on(t.first), index('merge_second').on(t.second)]);

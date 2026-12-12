@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import { Router, json, type ErrorRequestHandler, type Request, type RequestHandler } from 'express';
+import { Router, json, raw, type ErrorRequestHandler, type Request, type RequestHandler } from 'express';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { OpenAPIObject } from '@nestjs/swagger';
 import type { Pool } from 'pg';
@@ -94,6 +94,18 @@ export function phase07Routes(origin: string, auth: ReturnType<typeof createAcco
     res.status(201).json(await forum.write(await member(req), parse(forumContent.omit({ title: true }).extend({ title: z.literal('').default('') }).strict(),
       req.body), null, id(req.params.id)));
   });
+  router.post('/threads/:id/photo', async (req,res,next) => { res.locals.photoActor = await member(req); next(); },
+    raw({type:['image/jpeg','image/png','image/webp'], limit:'6mb', inflate:false}), async (req,res) => {
+      if (!Buffer.isBuffer(req.body)) throw new ReportError(415,'FORUM_PHOTO_INVALID');
+      res.status(201).json(await forum.sendPhoto(res.locals.photoActor,id(req.params.id),req.body));
+    });
+  router.get('/posts/:id/photo', async (req,res) => res.redirect(302,await forum.photo(id(req.params.id),(await optional(req))?.id)));
+  router.get('/posts/:id', async (req, res) => res.json(await forum.message(id(req.params.id), (await optional(req))?.id)));
+  router.post('/posts/:id/hide', async (req,res) => {
+    const actor = await member(req);
+    const body = parse(z.object({expectedVersion: version, reason}).strict(), req.body);
+    res.json(await forum.hideCaseMessage(actor.id, id(req.params.id), body.expectedVersion, body.reason, res.locals.requestId));
+  });
   router.patch('/posts/:id', async (req, res) => {
     const { expectedVersion, ...input } = parse(forumContent.extend({ expectedVersion: version }).strict(), req.body);
     res.json(await forum.edit(await member(req), id(req.params.id), expectedVersion, input));
@@ -171,7 +183,7 @@ export function documentPhase07(document: OpenAPIObject) {
   const endpoints = [
     ['get','/threads','List visible or owned threads'], ['post','/threads','Submit a thread'],
     ['get','/threads/{id}','Read an authorized thread and comments'], ['post','/threads/{id}/posts','Submit a comment'],
-    ['patch','/posts/{id}','Revise a post'], ['post','/posts/{id}/flags','Report a visible post'],
+    ['post','/threads/{id}/photo','Share a case discussion photo'], ['get','/posts/{id}/photo','Open an authorized discussion photo'], ['get','/posts/{id}','Read a case message source'], ['post','/posts/{id}/hide','Hide a message in a moderated case'], ['patch','/posts/{id}','Revise a post'], ['post','/posts/{id}/flags','Report a visible post'],
     ['get','/admin/forum','List forum moderation'], ['get','/admin/forum/{id}','Read a moderation item'],
     ['post','/admin/forum/{id}/review','Record a forum decision'],
     ['get','/map/aggregates','Read public district aggregates'], ['get','/map/districts','List supported districts'],

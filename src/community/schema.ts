@@ -12,6 +12,7 @@ export const forumPosts = pgTable('forum_posts', {
   alias: text().notNull(),
   version: integer().notNull().default(1),
   publicVersion: integer('public_version'),
+  photoKey: text('photo_key'),
   hiddenAt: timestamp('hidden_at', { withTimezone: true }),
   createdAt: time('created_at'),
 }, table => [

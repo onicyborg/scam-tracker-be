@@ -136,6 +136,18 @@ test('private reports, evidence ownership, transactional quota and replay', { sk
     const first=await submit(actor,report.id,key).expect(200);
     assert.equal(first.body.state,'PENDING_REVIEW');
     assert.equal(first.body.version,2);
+    assert.ok(first.body.caseId);
+    const replay = await submit(actor,report.id,key).expect(200);
+    assert.deepEqual(replay.body, first.body);
+    const room = await pool.query(`select m.role, m.accepted, s.content, p.case_id
+      from case_members m join canvas_snapshots s using (case_id)
+      join forum_posts p on p.id=m.case_id
+      where m.case_id=$1 and m.user_id=$2 and s.version=1`, [first.body.caseId, actor.user]);
+    assert.equal(room.rowCount, 1);
+    assert.equal(room.rows[0].role, 'owner');
+    assert.equal(room.rows[0].accepted, true);
+    assert.equal(room.rows[0].content.nodes.length, 1);
+    assert.deepEqual(room.rows[0].content.nodes[0].sources, [{kind:'report', id:report.id}]);
     const addition=await addEvidence(actor,report.id);
     assert.notEqual(addition,item);
     const reloaded=await api.get('/api/v1/reports/'+report.id).set('Cookie',actor.cookie).expect(200);

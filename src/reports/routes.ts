@@ -73,13 +73,13 @@ export function reportRoutes(origin: string, auth: ReturnType<typeof createAccou
       const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) });
       if (!session) throw new ReportError(401, 'AUTH_REQUIRED');
       if (session.session.recoveryRequired) throw new ReportError(403, 'MFA_RECOVERY_REQUIRED');
-      const result = await vault.query<{ verified_since: Date | null }>(`
-        SELECT CASE WHEN u.email_verified AND u.email_verified_at IS NOT NULL AND p.verified_at IS NOT NULL
+      const result = await vault.query<{ verified_since: Date | null; profile_id: string; alias: string }>(`
+        SELECT u.public_id AS profile_id, u.name AS alias, CASE WHEN u.email_verified AND u.email_verified_at IS NOT NULL AND p.verified_at IS NOT NULL
           THEN GREATEST(u.email_verified_at, p.verified_at) END AS verified_since
         FROM identity_vault.users u LEFT JOIN identity_vault.verified_phones p ON p.user_id = u.id
         WHERE u.id = $1
       `, [session.user.id]);
-      res.locals.actor = { id: session.user.id, verifiedSince: result.rows[0]?.verified_since ?? null } satisfies ReportActor;
+      res.locals.actor = { id: session.user.id, profileId: result.rows[0]?.profile_id, alias: result.rows[0]?.alias, verifiedSince: result.rows[0]?.verified_since ?? null } satisfies ReportActor;
       next();
     } catch (error) { next(error); }
   };

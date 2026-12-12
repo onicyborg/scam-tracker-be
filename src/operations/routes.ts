@@ -1,3 +1,4 @@
+import { createCaseMerges } from '../cases/merge';
 import { Router, json, raw, type ErrorRequestHandler, type Request, type RequestHandler } from 'express';
 import { fromNodeHeaders } from 'better-auth/node';
 import type { OpenAPIObject } from '@nestjs/swagger';
@@ -77,6 +78,11 @@ const quota = z.object({ base: limit, established: tier, trusted: tier, backlog:
 
 export function documentOperations(document: OpenAPIObject) {
   const paths = [
+    ['post', '/admin/case-merges', 'Case merge case-merges', 201],
+    ['get', '/cases/{id}/merges', 'Case merge merges', 200],
+    ['post', '/cases/{id}/merges/{mergeId}', 'Case merge {mergeId}', 200],
+    ['get', '/cases/{id}/origins', 'Case merge origins', 200],
+    ['get', '/cases/{id}/origins/{kind}/{asset}', 'Case merge {asset}', 302],
     ['get', '/admin/reports', 'List the moderation queue', 200],
     ['get', '/admin/reports/{id}', 'Read a reviewable report', 200],
     ['post', '/admin/reports/{id}/review', 'Record a review decision', 200],
@@ -116,7 +122,7 @@ export function documentOperations(document: OpenAPIObject) {
   for (const [method, route, summary, status] of paths) {
     const path = '/api/v1' + route;
     document.paths[path] = { ...document.paths[path], [method]: { tags: ['Moderation and operations'], summary,
-      parameters: [...route.matchAll(/\{([^}]+)\}/g)].map(([, name]) => ({ name, in: 'path', required: true, schema: { type: 'string', format: 'uuid' } })),
+      parameters: [...route.matchAll(/\{([^}]+)\}/g)].map(([, name]) => ({ name, in: 'path', required: true, schema: name === 'kind' ? { type: 'string', enum: ['photo','evidence'] } : { type: 'string', format: 'uuid' } })),
       responses: { [status]: { description: summary } },
     } };
   }
@@ -135,7 +141,8 @@ export function operationsRoutes(origin: string, pool: Pool, vault: Pool,
   const reviews = createReviews(pool);
   const disputes = createDisputes(pool, storage);
   const admin = createOperationsAdmin(pool);
-  const paths = ['/admin/reports', '/admin/disputes', '/admin/privacy', '/admin/operations', '/disputes', '/dispute-access',
+  const merges = createCaseMerges(pool);
+  const paths = ['/admin/case-merges', '/cases/:id/merges', '/cases/:id/origins', '/admin/reports', '/admin/disputes', '/admin/privacy', '/admin/operations', '/disputes', '/dispute-access',
     '/notifications', '/me/preferences', '/privacy/requests', '/publications'];
 
   router.use(paths, (req, res, next) => {
@@ -169,6 +176,26 @@ export function operationsRoutes(origin: string, pool: Pool, vault: Pool,
     const guest = await access.guest(req);
     return guest ?? { id: (await member(req, true)).user.id };
   }
+
+  router.post('/admin/case-merges', staff, async (req, res) => {
+    const { first, second, reason } = parse(z.object({ first: uuid, second: uuid, reason: z.string().trim().min(1).max(1000) }).strict(), req.body);
+    res.status(201).json(await merges.propose(res.locals.staff.id, first, second, reason, res.locals.requestId));
+  });
+  router.get('/cases/:id/merges', async (req, res) => {
+    res.json(await merges.list((await member(req)).user.id, parse(uuid, req.params.id)));
+  });
+  router.post('/cases/:id/merges/:mergeId', async (req, res) => {
+    const { approve } = parse(z.object({ approve: z.boolean() }).strict(), req.body);
+    res.json(await merges.decide((await member(req,true)).user.id, parse(uuid, req.params.id), parse(uuid, req.params.mergeId), approve, res.locals.requestId));
+  });
+  router.get('/cases/:id/origins', async (req, res) => {
+    res.json(await merges.origins((await member(req)).user.id, parse(uuid, req.params.id)));
+  });
+  router.get('/cases/:id/origins/:kind/:asset', async (req, res) => {
+    const kind = parse(z.enum(['photo','evidence']), req.params.kind);
+    const key = await merges.asset((await member(req)).user.id, parse(uuid, req.params.id), parse(uuid, req.params.asset), kind);
+    res.redirect(302, await storage.access(key, kind === 'photo' ? 'inline' : 'attachment'));
+  });
 
   router.get('/admin/reports', staff, async (req, res) => {
     const state = parse(z.enum(['PENDING_REVIEW', 'NEEDS_EVIDENCE', 'APPROVED', 'REJECTED']).default('PENDING_REVIEW'), req.query.state);

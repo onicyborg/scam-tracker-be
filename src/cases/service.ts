@@ -4,11 +4,13 @@ import type { Pool } from 'pg';
 import { v7 } from 'uuid';
 import type { z } from 'zod';
 import type { CaseContent, CaseRole, Source } from '../../contracts/cases-v1';
+import { publishedCases, publicText } from './publication';
+import { forumPosts } from '../community/schema';
 import { operationsAudit } from '../operations/schema';
 import { reportEvidence, reports } from '../reports/schema';
 import { ReportError } from '../reports/service';
 import type { addEventInput, canvasInput, createCaseInput, editEventInput } from './input';
-import { canvasSnapshots, caseMembers, investigationCases } from './schema';
+import { canvasSnapshots, caseDocuments, caseJoinRequests, caseMembers, investigationCases } from './schema';
 
 export type CaseActor = { id: string; profileId: string; alias: string; verified: boolean };
 type Member = typeof caseMembers.$inferSelect;
@@ -30,7 +32,7 @@ function checkEndpoints(content: CaseContent, from: string, to: string) {
   find(content.nodes, to);
 }
 
-async function ownedResources(db: Transaction, owner: string, sources: Source[]) {
+async function ownedResources(db: Transaction, owner: string, caseId: string, sources: Source[]) {
   const reportIds = sources.flatMap(source => source.kind === 'report' ? [source.id] : []);
   const evidenceIds = sources.flatMap(source => source.kind === 'evidence' ? [source.id] : []);
   const ownedReports = reportIds.length ? await db.select({ id: reports.publicId }).from(reports)
@@ -39,9 +41,14 @@ async function ownedResources(db: Transaction, owner: string, sources: Source[])
     .innerJoin(reports, eq(reportEvidence.reportId, reports.id))
     .where(and(eq(reports.ownerId, owner), inArray(reportEvidence.publicId, evidenceIds),
       isNull(reportEvidence.disputeId), eq(reportEvidence.state, 'CLEAN'))) : [];
+  const messageIds = sources.flatMap(source => source.kind === 'message' ? [source.id] : []);
+  const messages = messageIds.length ? await db.select({ id: forumPosts.id }).from(forumPosts)
+    .where(and(eq(forumPosts.threadId, caseId), eq(forumPosts.caseId, caseId), isNull(forumPosts.hiddenAt),
+      inArray(forumPosts.id, messageIds))) : [];
+  const messageSet = new Set(messages.map(row => row.id));
   const reportSet = new Set(ownedReports.map(row => row.id));
   const evidenceSet = new Set(ownedEvidence.map(row => row.id));
-  return (source: Source) => source.kind === 'note' || (source.kind === 'report' ? reportSet : evidenceSet).has(source.id);
+  return (source: Source) => source.kind === 'note' || (source.kind === 'report' ? reportSet : source.kind === 'message' ? messageSet : evidenceSet).has(source.id);
 }
 
 export function createCases(pool: Pool) {
@@ -66,9 +73,9 @@ export function createCases(pool: Pool) {
     return row;
   }
 
-  async function requireSources(tx: Transaction, actorId: string, sources: Source[]) {
+  async function requireSources(tx: Transaction, actorId: string, caseId: string, sources: Source[]) {
     if (sources.length > 8) throw new ReportError(422, 'CASE_SOURCE_LIMIT');
-    const mayRead = await ownedResources(tx, actorId, sources);
+    const mayRead = await ownedResources(tx, actorId, caseId, sources);
     if (!sources.every(mayRead)) throw new ReportError(404, 'CASE_SOURCE_NOT_FOUND');
   }
 
@@ -93,7 +100,60 @@ export function createCases(pool: Pool) {
     await tx.insert(operationsAudit).values({ actorId, action, subject: current.id, requestId, reason: 'Case membership', details });
   }
 
+  async function currentDocument(tx: Transaction, caseId: string) {
+    const [document] = await tx.select({version: caseDocuments.version, canvasVersion: caseDocuments.canvasVersion,
+      createdAt: caseDocuments.createdAt, content: caseDocuments.content}).from(caseDocuments)
+      .where(eq(caseDocuments.caseId, caseId)).orderBy(desc(caseDocuments.version)).limit(1);
+    return document ?? null;
+  }
+
   return {
+    async document(actorId: string, caseId: string) {
+      return db.transaction(async tx => {
+        await access(tx, caseId, actorId, 'read');
+        return { document: await currentDocument(tx, caseId) };
+      });
+    },
+    async publishDocument(actorId: string, caseId: string, input: {version: number; canvasVersion: number; summary: string; items: string[]}) {
+      return db.transaction(async tx => {
+        const { current, member } = await access(tx, caseId, actorId, 'edit');
+        if (member.role !== 'owner' && member.role !== 'moderator') throw new ReportError(403, 'CASE_READ_ONLY');
+        const prior = await currentDocument(tx, caseId);
+        if (current.version !== input.canvasVersion || input.version !== (prior?.version ?? 0)) throw new ReportError(409, 'VERSION_CONFLICT');
+        const {content} = await snapshot(tx, caseId, current.version);
+        const ids = new Set(input.items);
+        const findings = [...content.nodes, ...content.edges].filter(n => ids.has(n.id)).map(n => ({
+          id: n.id, label: 'label' in n ? (n.kind === 'PERSON' ? 'Pihak yang disebut' : publicText(n.label)) : publicText(n.rationale),
+          status: n.status, sources: n.sources.map(s => s.kind === 'report' ? 'Laporan awal' : s.kind === 'evidence' ? 'Bukti privat' : s.kind === 'message' ? 'Pesan diskusi' : 'Catatan kontributor')
+        }));
+        const chronology = content.events.filter(e => ids.has(e.id)).map(e => ({id:e.id, title:publicText(e.title), date:e.date}));
+        if (ids.size !== findings.length + chronology.length) throw new ReportError(422, 'CASE_ITEM_NOT_FOUND');
+        await tx.insert(caseDocuments).values({caseId, version: input.version + 1, canvasVersion: current.version,
+          authorId: actorId, content: {summary: publicText(input.summary), findings, chronology}});
+        return { document: await currentDocument(tx, caseId) };
+      });
+    },
+    async publicList(before?: string) {
+      return db.transaction(async tx => {
+        const rows = await publishedCases(tx, undefined, before);
+        return { items: rows.slice(0, 30), nextCursor: rows.length > 30 ? rows[29].id : null };
+      });
+    },
+    async publicRoom(caseId: string, actorId?: string) {
+      return db.transaction(async tx => {
+        const [published] = await publishedCases(tx, caseId);
+        if (!published) throw new ReportError(404, 'CASE_NOT_FOUND');
+        const [current] = await tx.select().from(investigationCases).where(eq(investigationCases.id, caseId));
+        const { content } = await snapshot(tx, caseId, current.version);
+        // The root links to the private submission. Its public text comes from the reviewed publication.
+        const nodes = content.nodes.map(n => ({ id: n.id, kind: n.kind, position: n.position, status: n.status,
+          label: n.sources.some(s => s.kind === 'report') ? 'Laporan awal' : n.kind === 'PERSON' ? 'Pihak yang disebut' : publicText(n.label) }));
+        const edges = content.edges.map(e => ({ id: e.id, kind: e.kind, from: e.from, to: e.to, status: e.status }));
+        const [request] = actorId ? await tx.select({ status: caseJoinRequests.status }).from(caseJoinRequests)
+          .where(and(eq(caseJoinRequests.caseId, caseId), eq(caseJoinRequests.userId, actorId))) : [];
+        return { ...published, document: await currentDocument(tx, caseId), nodes, edges, signedIn: !!actorId, requestStatus: request?.status ?? null };
+      });
+    },
     async list(actor: CaseActor, before?: string) {
       const rows = await db.select({ id: investigationCases.id, title: investigationCases.title, version: investigationCases.version,
         updatedAt: investigationCases.updatedAt, role: caseMembers.role, accepted: caseMembers.accepted })
@@ -118,26 +178,65 @@ export function createCases(pool: Pool) {
       return db.transaction(async tx => {
         const { current, member } = await access(tx, caseId, actorId, 'read');
         const members = await tx.select().from(caseMembers).where(eq(caseMembers.caseId, caseId)).orderBy(caseMembers.alias);
-        return { id: current.id, title: current.title, description: current.description, version: current.version,
+        const [report] = await tx.select({ id: reports.publicId }).from(reports).where(eq(reports.caseId, caseId)).limit(1);
+        const published = report && (await publishedCases(tx, caseId)).length > 0;
+        const requests = member.role === 'owner' || member.role === 'moderator' ? await tx.select({
+          id: caseJoinRequests.publicUserId, alias: caseJoinRequests.alias }).from(caseJoinRequests)
+          .where(and(eq(caseJoinRequests.caseId, caseId), eq(caseJoinRequests.status, 'pending'))) : [];
+        return { published: !!published, requests, threadId: report || (await tx.select({ id: forumPosts.id }).from(forumPosts).where(and(eq(forumPosts.id, caseId), eq(forumPosts.caseId, caseId))).limit(1)).length ? current.id : null, id: current.id, title: current.title, description: current.description, version: current.version,
           role: member.role, members: members.filter(row => member.role === 'owner' || row.accepted)
             .map(row => ({ ...viewMember(row), isCreator: row.userId === current.ownerId })) };
       });
     },
     async invite(actorId: string, caseId: string, role: CaseRole, candidate: () => Promise<CaseActor | undefined>, requestId: string) {
       return db.transaction(async tx => {
-        const { current } = await access(tx, caseId, actorId, 'owner');
+        const { current, member } = await access(tx, caseId, actorId, 'edit');
+        if (member.role !== 'owner' && (member.role !== 'moderator' || role !== 'editor' || !(await publishedCases(tx, caseId)).length))
+          throw new ReportError(403, 'CASE_READ_ONLY');
         const target = await candidate();
         if (!target) throw new ReportError(404, 'CASE_INVITEE_NOT_FOUND');
         if (target.id === current.ownerId || target.id === actorId) throw new ReportError(422, 'CASE_MEMBER_PROTECTED');
         const members = await tx.select().from(caseMembers).where(eq(caseMembers.caseId, caseId));
         const previous = members.find(row => row.userId === target.id);
-        if (previous?.role === 'owner' && current.ownerId !== actorId) throw new ReportError(403, 'CASE_MEMBER_PROTECTED');
+        if (member.role === 'moderator' && previous) throw new ReportError(403, 'CASE_READ_ONLY');
+        if (role === 'moderator' && !previous?.accepted) throw new ReportError(422, 'CASE_ACTIVE_MEMBER_REQUIRED');
+        if (previous?.role === 'owner' || role === 'owner') throw new ReportError(403, 'CASE_MEMBER_PROTECTED');
         if (!previous && members.length >= 50) throw new ReportError(422, 'CASE_MEMBER_LIMIT');
         const next = { caseId, userId: target.id, publicUserId: target.profileId, alias: target.alias, role, accepted: previous?.accepted ?? false };
         await tx.insert(caseMembers).values(next).onConflictDoUpdate({ target: [caseMembers.caseId, caseMembers.userId], set: { role } });
         await audit(tx, actorId, previous ? 'CASE_ROLE_CHANGED' : 'CASE_INVITED', current, requestId,
           { member: target.profileId, role, previousRole: previous?.role });
         return viewMember(next);
+      });
+    },
+    async requestJoin(actor: CaseActor, caseId: string) {
+      return db.transaction(async tx => {
+        const [current] = await tx.select().from(investigationCases).where(eq(investigationCases.id, caseId)).for('update');
+        if (!current || !(await publishedCases(tx, caseId)).length) throw new ReportError(404, 'CASE_NOT_FOUND');
+        const [member] = await tx.select().from(caseMembers).where(and(eq(caseMembers.caseId, caseId), eq(caseMembers.userId, actor.id)));
+        if (member) throw new ReportError(409, 'CASE_ALREADY_INVITED');
+        await tx.insert(caseJoinRequests).values({ caseId, userId: actor.id, publicUserId: actor.profileId, alias: actor.alias }).onConflictDoNothing();
+        const [request] = await tx.select().from(caseJoinRequests).where(and(eq(caseJoinRequests.caseId, caseId), eq(caseJoinRequests.userId, actor.id)));
+        return { status: request.status };
+      });
+    },
+    async decideJoin(actorId: string, caseId: string, profileId: string, approve: boolean, requestId: string) {
+      return db.transaction(async tx => {
+        const { current, member } = await access(tx, caseId, actorId, 'edit');
+        if (member.role !== 'owner' && member.role !== 'moderator') throw new ReportError(403, 'CASE_READ_ONLY');
+        const where = and(eq(caseJoinRequests.caseId, caseId), eq(caseJoinRequests.publicUserId, profileId));
+        const [request] = await tx.select().from(caseJoinRequests).where(where);
+        if (!request || request.status !== 'pending') throw new ReportError(409, 'CASE_REQUEST_CLOSED');
+        if (approve) {
+          const members = await tx.select().from(caseMembers).where(eq(caseMembers.caseId, caseId));
+          if (members.length >= 50 && !members.some(m => m.userId === request.userId)) throw new ReportError(422, 'CASE_MEMBER_LIMIT');
+          await tx.insert(caseMembers).values({caseId, userId: request.userId, alias: request.alias, publicUserId: profileId, role: 'editor', accepted: true})
+            .onConflictDoUpdate({target: [caseMembers.caseId, caseMembers.userId], set: { accepted: true }});
+        }
+        const status = approve ? 'approved' : 'rejected';
+        await tx.update(caseJoinRequests).set({status}).where(where);
+        await audit(tx, actorId, 'CASE_JOIN_DECIDED', current, requestId, { member: profileId, status });
+        return { status };
       });
     },
     async accept(actorId: string, caseId: string, requestId: string) {
@@ -155,7 +254,7 @@ export function createCases(pool: Pool) {
         const { current } = await access(tx, caseId, actorId, 'owner');
         const [target] = await tx.select().from(caseMembers).where(and(eq(caseMembers.caseId, caseId), eq(caseMembers.publicUserId, publicUserId)));
         if (!target) throw new ReportError(404, 'CASE_INVITEE_NOT_FOUND');
-        if (target.userId === current.ownerId || (target.role === 'owner' && actorId !== current.ownerId)) {
+        if (target.userId === current.ownerId || target.role === 'owner') {
           throw new ReportError(403, 'CASE_MEMBER_PROTECTED');
         }
         await tx.delete(caseMembers).where(and(eq(caseMembers.caseId, caseId), eq(caseMembers.userId, target.userId)));
@@ -167,7 +266,7 @@ export function createCases(pool: Pool) {
       return db.transaction(async tx => {
         const { current } = await access(tx, caseId, actorId, 'read');
         const { content, version } = await snapshot(tx, caseId, requested ?? current.version);
-        const mayRead = await ownedResources(tx, actorId, [...content.nodes, ...content.edges, ...content.events].flatMap(item => item.sources));
+        const mayRead = await ownedResources(tx, actorId, caseId, [...content.nodes, ...content.edges, ...content.events].flatMap(item => item.sources));
         const project = <T extends { sources: Source[] }>(item: T) => ({
           ...item, sources: item.sources.filter(mayRead), restrictedSources: item.sources.filter(source => !mayRead(source)).length,
         });
@@ -190,13 +289,20 @@ export function createCases(pool: Pool) {
       return change(actorId, caseId, input.expectedVersion, 'canvas', async (tx, content) => {
         for (const op of input.operations) {
           switch (op.type) {
+            case 'review': {
+              const { member } = await access(tx, caseId, actorId, 'edit');
+              if (member.role !== 'owner' && member.role !== 'moderator') throw new ReportError(403, 'CASE_READ_ONLY');
+              const item = op.target === 'node' ? find(content.nodes, op.id) : find(content.edges, op.id);
+              item.status = op.status;
+              break;
+            }
             case 'addNode':
-              await requireSources(tx, actorId, op.value.sources);
+              await requireSources(tx, actorId, caseId, op.value.sources);
               content.nodes.push({ ...op.value, id: v7(), status: 'proposal' });
               break;
             case 'editNode': {
-              if (op.value.sources) await requireSources(tx, actorId, op.value.sources);
-              Object.assign(find(content.nodes, op.id), op.value);
+              if (op.value.sources) await requireSources(tx, actorId, caseId, op.value.sources);
+              Object.assign(find(content.nodes, op.id), op.value, { status: 'proposal' });
               break;
             }
             case 'moveNode':
@@ -209,13 +315,13 @@ export function createCases(pool: Pool) {
               break;
             case 'addEdge':
               checkEndpoints(content, op.value.from, op.value.to);
-              await requireSources(tx, actorId, op.value.sources);
+              await requireSources(tx, actorId, caseId, op.value.sources);
               content.edges.push({ ...op.value, id: v7(), status: 'proposal' });
               break;
             case 'editEdge':
               checkEndpoints(content, op.value.from, op.value.to);
-              if (op.value.sources) await requireSources(tx, actorId, op.value.sources);
-              Object.assign(find(content.edges, op.id), op.value);
+              if (op.value.sources) await requireSources(tx, actorId, caseId, op.value.sources);
+              Object.assign(find(content.edges, op.id), op.value, { status: 'proposal' });
               break;
             case 'deleteEdge':
               find(content.edges, op.id);
@@ -224,8 +330,9 @@ export function createCases(pool: Pool) {
             case 'addSource': {
               const item = op.target === 'node' ? find(content.nodes, op.id) : find(content.edges, op.id);
               if (item.sources.length >= 8) throw new ReportError(422, 'CASE_SOURCE_LIMIT');
-              await requireSources(tx, actorId, [op.source]);
+              await requireSources(tx, actorId, caseId, [op.source]);
               item.sources.push(op.source);
+              item.status = 'proposal';
               break;
             }
           }
@@ -234,13 +341,13 @@ export function createCases(pool: Pool) {
     },
     addEvent(actorId: string, caseId: string, input: z.infer<typeof addEventInput>) {
       return change(actorId, caseId, input.expectedVersion, 'event_added', async (tx, content) => {
-        await requireSources(tx, actorId, input.event.sources);
+        await requireSources(tx, actorId, caseId, input.event.sources);
         content.events.push({ ...input.event, id: v7() });
       });
     },
     editEvent(actorId: string, caseId: string, id: string, input: z.infer<typeof editEventInput>) {
       return change(actorId, caseId, input.expectedVersion, 'event_updated', async (tx, content) => {
-        if (input.event.sources) await requireSources(tx, actorId, input.event.sources);
+        if (input.event.sources) await requireSources(tx, actorId, caseId, input.event.sources);
         Object.assign(find(content.events, id), input.event);
       });
     },
