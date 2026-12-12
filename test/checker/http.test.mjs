@@ -78,6 +78,24 @@ test('public checker contract on PostgreSQL, Redis and the application HTTP boot
       assert.equal(response.body.status, code === 'dana' ? 'REPORTED' : 'NO_REPORTS_FOUND');
       await api.post('/api/v1/checks/wallet').send({ providerCode:code, accountNumber:'0812' }).expect(422).expect(errorCode('INVALID_INPUT'));
     }
+    for (const { code } of catalog.banks) {
+      const onlyThisBank = '0087654321';
+      const identifierId = await insert('BANK', code, onlyThisBank);
+      await db.insert(checkerPublications).values({ identifierId, state:'APPROVED', summary:'Bank fixture ' + code, reviewedAt });
+      const result = await api.post('/api/v1/checks/bank').send({ bankCode:code, accountNumber:'00-8765 4321' }).expect(200);
+      assert.equal(result.body.status, 'REPORTED', code);
+      assert.equal(result.body.summary, 'Bank fixture ' + code);
+      assert.equal(result.body.display.maskedIdentifier, '••••4321');
+    }
+    for (const { code } of catalog.wallets) {
+      const onlyThisWallet = '089876543210';
+      const identifierId = await insert('WALLET', code, onlyThisWallet);
+      await db.insert(checkerPublications).values({ identifierId, state:'APPROVED', summary:'Wallet fixture ' + code, reviewedAt });
+      const result = await api.post('/api/v1/checks/wallet').send({ providerCode:code, accountNumber:'+62 898-7654-3210' }).expect(200);
+      assert.equal(result.body.status, 'REPORTED', code);
+      assert.equal(result.body.summary, 'Wallet fixture ' + code);
+      assert.equal(result.body.display.maskedIdentifier, '••••3210');
+    }
     const nmid = 'ID0000000000001';
     const qrisId = await insert('QRIS', 'nmid', nmid);
     await db.insert(checkerPublications).values({ identifierId:qrisId, state:'APPROVED', summary:'Contoh QRIS', reviewedAt });
@@ -113,4 +131,29 @@ test('public checker contract on PostgreSQL, Redis and the application HTTP boot
     redis.disconnect();
     await Promise.all([publicApp.close(), internalApp.close(), pool.end()]);
   }
+});
+
+test('forwarded IPs are accepted only from configured reverse proxy peers', async () => {
+  const deps = {
+    async ready() {}, async enqueue() { return ''; },
+    checker: {
+      async reserve(peer) {
+        observed.push(peer);
+        return 0;
+      },
+      async lookup() { return { status:'NO_REPORTS_FOUND' }; },
+    },
+  };
+  const observed = [];
+  for (const trustedProxyIps of [undefined, ['127.0.0.1', '::1']]) {
+    const { publicApp, internalApp } = await createApps({ ...deps, trustedProxyIps });
+    try {
+      await publicApp.listen(0, '127.0.0.1');
+      await request(publicApp.getHttpServer()).post('/api/v1/checks/bank').set('X-Forwarded-For', '198.51.100.6')
+        .send({ bankCode:'bca', accountNumber:'0012345678' }).expect(200);
+    } finally {
+      await Promise.all([publicApp.close(), internalApp.close()]);
+    }
+  }
+  assert.deepEqual(observed, ['127.0.0.1', '198.51.100.6']);
 });

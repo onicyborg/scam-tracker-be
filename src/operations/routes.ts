@@ -175,11 +175,11 @@ export function operationsRoutes(origin: string, pool: Pool, vault: Pool,
     res.json(await reviews.queue(res.locals.staff, state, cursor(req)));
   });
   router.get('/publications/:id/evidence', async (req, res) => {
-    await access.reserve('public-redactions', req.socket.remoteAddress ?? 'unknown', 30);
+    await access.reserve('public-redactions', req.ip ?? 'unknown', 30);
     res.json((await reviews.publicRedactions(parse(uuid, req.params.id))).map(({ id }) => ({ id })));
   });
   router.get('/publications/:id/evidence/:evidence', async (req, res) => {
-    await access.reserve('public-redactions', req.socket.remoteAddress ?? 'unknown', 30);
+    await access.reserve('public-redactions', req.ip ?? 'unknown', 30);
     const match = parse(uuid, req.params.evidence);
     const item = (await reviews.publicRedactions(parse(uuid, req.params.id))).find(({ id }) => id === match);
     if (!item?.key) throw new ReportError(404, 'EVIDENCE_NOT_FOUND');
@@ -230,7 +230,7 @@ export function operationsRoutes(origin: string, pool: Pool, vault: Pool,
   });
   router.post('/dispute-access/challenges', async (req, res) => {
     const body = parse(z.object({ email: z.email().max(254), publication: uuid, turnstile: z.string().max(2048).optional() }).strict(), req.body);
-    await access.reserve('dispute-peer', req.socket.remoteAddress ?? 'unknown', 5);
+    await access.reserve('dispute-peer', req.ip ?? 'unknown', 5);
     await access.reserve('dispute-email', body.email.trim().toLowerCase(), 2);
     await access.verifyTurnstile('dispute_access', body.turnstile);
     const [publication] = await db.select({ id: checkerPublications.id }).from(checkerPublications)
@@ -239,7 +239,7 @@ export function operationsRoutes(origin: string, pool: Pool, vault: Pool,
     res.status(202).json({ accepted: true });
   });
   router.post('/dispute-access/exchange', async (req, res) => {
-    await access.reserve('dispute-exchange', req.socket.remoteAddress ?? 'unknown', 15);
+    await access.reserve('dispute-exchange', req.ip ?? 'unknown', 15);
     const { token } = parse(z.object({ token: z.string().regex(/^[a-zA-Z0-9_-]{43}$/) }).strict(), req.body);
     const session = await access.exchange(token);
     res.cookie(guestCookie, session.token, { httpOnly: true, secure: origin.startsWith('https:'), sameSite: 'strict', maxAge: 3600000, path: '/api/v1' });

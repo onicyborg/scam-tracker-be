@@ -1,0 +1,18 @@
+groups:
+  - name: scamtracker-beta
+    rules:
+      - alert: ScamTrackerReviewBacklogOld
+        expr: scamtracker_review_backlog > 0 and scamtracker_review_oldest_seconds > 86400
+        for: 5m
+        labels:
+          severity: warning
+      - alert: ScamTrackerEvidenceScanFailed
+        expr: deriv(scamtracker_scan_failed[10m]) > 0
+        for: 2m
+        labels:
+          severity: warning
+      - alert: ScamTrackerApiUnavailable
+        expr: up{job="scamtracker"} == 0
+        for: 2m
+        labels:
+          severity: critical
