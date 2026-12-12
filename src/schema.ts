@@ -46,3 +46,5 @@ export const checkerPublications = pgTable('checker_publications', {
 
 export * from './reports/schema';
 export * from './operations/schema';
+
+export * from './cases/schema';

@@ -65,6 +65,10 @@ jobs:
           REPORT_TEST_DATABASE_URL: postgresql://scamtracker:local-ci@localhost:${{ job.services.postgres.ports[5432] }}/auth_spike
           CHECKER_TEST_REDIS_URL: redis://localhost:${{ job.services.redis.ports[6379] }}
         run: node --test test/operations/*.test.mjs
+      - name: Verify private cases, versions and Socket.IO
+        env:
+          CASE_TEST_DATABASE_URL: postgresql://scamtracker:local-ci@localhost:${{ job.services.postgres.ports[5432] }}/auth_spike
+        run: node --test test/cases/*.test.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: foundation-contracts-v1

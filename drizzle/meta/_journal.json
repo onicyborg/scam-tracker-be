@@ -71,6 +71,13 @@
       "when": 1797007832432,
       "tag": "0009_protect_active_evidence_uploads",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797049084451,
+      "tag": "0010_private_cases",
+      "breakpoints": true
     }
   ]
 }

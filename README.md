@@ -45,3 +45,11 @@ For backend integration tests, use a disposable PostgreSQL database, apply both 
 Apply the application migrations and `deploy/operations-grants.sql` before enabling `OPERATIONS_ENABLED=true` with reports enabled. Assign staff roles through the authorized vault operator. Review requires a verified account, MFA, and the moderator or super-admin role. Audit, privacy decisions, contribution settings, and holds require a super admin.
 
 Configure `TURNSTILE_SECRET_KEY` with the frontend site key in environments using Turnstile. The API checks the hostname and action when verifying tokens. Run operations integration tests with `REPORT_TEST_DATABASE_URL` and `CHECKER_TEST_REDIS_URL` pointed at disposable services. The draft retention worker is separately enabled with `DRAFT_RETENTION_ENABLED=true` and the restricted evidence role. Submitted-report retention can be evaluated with a versioned test policy. Production retention durations and deletion require an approved policy.
+
+## Private investigation cases
+
+Run the application migration, then apply `deploy/cases-grants.sql` as the migration role with the `app_role` psql variable. Keep the vault on its separate connection. The worker needs no case permissions. The web origin must route the authenticated `/socket.io` WebSocket to the same API instance that handles case mutations. The existing Nginx web host already has this route. Keep one API replica for live case delivery until a shared Socket.IO adapter is introduced.
+
+Set `CASE_TEST_DATABASE_URL` to a disposable database with application and vault migrations, then run `node --test test/cases/*.test.mjs` after building. Local API ports default to 3001 and 3002 and can be overridden with `API_PORT` and `INTERNAL_PORT`. Use `API_BIND_HOST=127.0.0.1` for an isolated host preview.
+
+Snapshots retain proposals and revisions. Access always uses current case membership and current source permissions. Linking a report or evidence changes neither its ACL nor the original record. Before rollback, switch web and API back to the prior versions together and preserve the additive case tables so the saved snapshots remain available when re-enabled.

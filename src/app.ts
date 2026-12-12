@@ -14,6 +14,7 @@ import { CheckerController, checkerDependency, sendCheckerError } from './checke
 import type { Checker } from './checker/service';
 import { documentReportRoutes } from './reports/routes';
 import { documentOperations } from './operations/routes';
+import { documentCases } from './cases/routes';
 
 export interface Dependencies {
   ready(): Promise<void>;
@@ -23,6 +24,7 @@ export interface Dependencies {
   metrics?(): Promise<string>;
   reportsHandler?: RequestHandler;
   operationsHandler?: RequestHandler;
+  casesHandler?: RequestHandler;
 }
 
 const dependencies = Symbol('dependencies');
@@ -114,6 +116,7 @@ export async function createApps(deps: Dependencies, authHandler?: RequestHandle
   }, (req: Request, res: Response, next: NextFunction) => parseCheckerBody(req, res, next), rejectBody);
   if (deps.reportsHandler) publicApp.use('/api/v1', deps.reportsHandler);
   if (deps.operationsHandler) publicApp.use('/api/v1', deps.operationsHandler);
+  if (deps.casesHandler) publicApp.use('/api/v1', deps.casesHandler);
   if (authHandler) publicApp.getHttpAdapter().getInstance().all('/api/auth/{*path}', authHandler);
   if (accountHandler) publicApp.use('/api/v1/me', accountHandler);
   if (staffHandler) publicApp.use('/api/v1/admin', staffHandler);
@@ -122,6 +125,7 @@ export async function createApps(deps: Dependencies, authHandler?: RequestHandle
   const openApi = SwaggerModule.createDocument(publicApp, new DocumentBuilder().setTitle('ScamTracker').setVersion('1.0.0').build());
   documentReportRoutes(openApi);
   documentOperations(openApi);
+  documentCases(openApi);
   return { publicApp, internalApp, openApi };
 }
 
