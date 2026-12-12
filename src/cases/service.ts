@@ -12,7 +12,7 @@ import { ReportError } from '../reports/service';
 import { prepareAttachment } from './attachment';
 import type { ReportStorage } from '../reports/storage';
 import type { attachmentNodeInput, addEventInput, canvasInput, createCaseInput, editEventInput } from './input';
-import { canvasSnapshots, caseDocuments, caseJoinRequests, caseMembers, investigationCases } from './schema';
+import { canvasSnapshots, caseDocuments, caseJoinRequests, caseMembers, caseMerges, investigationCases } from './schema';
 
 export type CaseActor = { id: string; profileId: string; alias: string; verified: boolean };
 type Member = typeof caseMembers.$inferSelect;
@@ -73,6 +73,23 @@ export function createCases(pool: Pool, storage?: ReportStorage) {
     const [row] = await tx.select().from(canvasSnapshots).where(and(eq(canvasSnapshots.caseId, caseId), eq(canvasSnapshots.version, version)));
     if (!row) throw new ReportError(404, 'CASE_VERSION_NOT_FOUND');
     return row;
+  }
+
+  async function rootIds(tx: Transaction, caseId: string, initial?: Awaited<ReturnType<typeof snapshot>>): Promise<string[]> {
+    const first = initial ?? await snapshot(tx, caseId, 1);
+    if (first.action === 'merged') {
+      const [merge] = await tx.select({ first: caseMerges.first, second: caseMerges.second })
+        .from(caseMerges).where(eq(caseMerges.mergedId, caseId));
+      if (!merge) return [];
+      const firstRoots = await rootIds(tx, merge.first);
+      const secondRoots = await rootIds(tx, merge.second);
+      return [...firstRoots, ...secondRoots];
+    }
+    return first.content.nodes.filter(node => node.sources.some(source => source.kind === 'report')).map(node => node.id);
+  }
+
+  function requireMutableNode(roots: ReadonlySet<string>, id: string) {
+    if (roots.has(id)) throw new ReportError(403, 'CASE_ROOT_NODE_LOCKED');
   }
 
   async function requireSources(tx: Transaction, actorId: string, caseId: string, sources: Source[]) {
@@ -269,13 +286,15 @@ export function createCases(pool: Pool, storage?: ReportStorage) {
     async read(actorId: string, caseId: string, requested?: number) {
       return db.transaction(async tx => {
         const { current } = await access(tx, caseId, actorId, 'read');
-        const { content, version } = await snapshot(tx, caseId, requested ?? current.version);
+        const row = await snapshot(tx, caseId, requested ?? current.version);
+        const { content, version } = row;
+        const roots = new Set(await rootIds(tx, caseId, version === 1 ? row : undefined));
         const mayRead = await ownedResources(tx, actorId, caseId, [...content.nodes, ...content.edges, ...content.events].flatMap(item => item.sources));
         const project = <T extends { sources: Source[] }>(item: T) => {
           const sources = item.sources.filter(mayRead);
           return { ...item, sources, restrictedSources: item.sources.length - sources.length };
         };
-        return { version, currentVersion: current.version, nodes: content.nodes.map(project), edges: content.edges.map(project),
+        return { version, currentVersion: current.version, nodes: content.nodes.map(node => ({ ...project(node), isRoot: roots.has(node.id) })), edges: content.edges.map(project),
           events: content.events.map(project).sort((a, b) => (a.date ?? '9999').localeCompare(b.date ?? '9999') || a.id.localeCompare(b.id)) };
       });
     },
@@ -295,7 +314,8 @@ export function createCases(pool: Pool, storage?: ReportStorage) {
       await db.transaction(tx => access(tx, caseId, actorId, 'edit'));
       const prepared = await prepareAttachment(input.kind, mime, bytes);
       const attachment = { id: v7(), name: input.name, mime: prepared.mime, size: bytes.length };
-      return change(actorId, caseId, input.expectedVersion, 'canvas', async (_tx, content) => {
+      return change(actorId, caseId, input.expectedVersion, 'canvas', async (tx, content) => {
+        if (input.id) requireMutableNode(new Set(await rootIds(tx, caseId)), input.id);
         const prior = input.id ? find(content.nodes, input.id) : undefined;
         if (!prior && content.nodes.length >= 150) throw new ReportError(422, 'CASE_CONTENT_LIMIT');
         const node: CaseNode = {
@@ -319,6 +339,9 @@ export function createCases(pool: Pool, storage?: ReportStorage) {
     },
     editCanvas(actorId: string, caseId: string, input: z.infer<typeof canvasInput>) {
       return change(actorId, caseId, input.expectedVersion, 'canvas', async (tx, content) => {
+        const hasNodeChanges = input.operations.some(op => op.type === 'editNode' || op.type === 'deleteNode'
+          || (op.type === 'addSource' && op.target === 'node'));
+        const roots = new Set(hasNodeChanges ? await rootIds(tx, caseId) : []);
         for (const op of input.operations) {
           switch (op.type) {
             case 'review': {
@@ -333,6 +356,7 @@ export function createCases(pool: Pool, storage?: ReportStorage) {
               content.nodes.push({ ...op.value, id: v7(), status: 'proposal' });
               break;
             case 'editNode': {
+              requireMutableNode(roots, op.id);
               if (op.value.sources) await requireSources(tx, actorId, caseId, op.value.sources);
               const node = find(content.nodes, op.id);
               if (node.kind !== op.value.kind) {
@@ -346,6 +370,7 @@ export function createCases(pool: Pool, storage?: ReportStorage) {
               find(content.nodes, op.id).position = op.position;
               break;
             case 'deleteNode':
+              requireMutableNode(roots, op.id);
               find(content.nodes, op.id);
               content.nodes = content.nodes.filter(node => node.id !== op.id);
               content.edges = content.edges.filter(edge => edge.from !== op.id && edge.to !== op.id);
@@ -365,6 +390,7 @@ export function createCases(pool: Pool, storage?: ReportStorage) {
               content.edges = content.edges.filter(edge => edge.id !== op.id);
               break;
             case 'addSource': {
+              if (op.target === 'node') requireMutableNode(roots, op.id);
               const item = op.target === 'node' ? find(content.nodes, op.id) : find(content.edges, op.id);
               if (item.sources.length >= 8) throw new ReportError(422, 'CASE_SOURCE_LIMIT');
               await requireSources(tx, actorId, caseId, [op.source]);

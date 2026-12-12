@@ -62,3 +62,52 @@ test('case publication, membership, message provenance and immutable official re
     await assert.rejects(forum.thread(id),{code:'FORUM_NOT_FOUND'});
   } finally {await pool.end();}
 });
+
+test('original report node stays read-only while retaining position and relationships', {
+  skip: !process.env.CASE_TEST_DATABASE_URL,
+}, async () => {
+  const pool = new Pool({ connectionString: process.env.CASE_TEST_DATABASE_URL });
+  const cases = createCases(pool);
+  const owner = { id: randomUUID(), profileId: randomUUID(), alias: 'Pemilik node pusat', verified: true };
+  try {
+    const { id } = await cases.create(owner, { title: 'Kasus node pusat', description: 'Data sintetis' });
+    const reportId = randomUUID();
+    await pool.query('INSERT INTO reports(id, public_id, owner_id, case_id, fields) VALUES ($1, $2, $3, $4, $5)',
+      [randomUUID(), reportId, owner.id, id, {}]);
+    const root = {
+      id: randomUUID(), kind: 'EVENT', label: 'Node dari laporan awal',
+      position: { x: 0, y: 0 }, status: 'proposal', sources: [{ kind: 'report', id: reportId }],
+    };
+    await pool.query('UPDATE canvas_snapshots SET content = $2 WHERE case_id = $1 AND version = 1',
+      [id, { nodes: [root], edges: [], events: [] }]);
+
+    const apply = (expectedVersion, ...operations) => cases.editCanvas(owner.id, id, { expectedVersion, operations });
+    const related = {
+      kind: 'EVENT', label: 'Kejadian lanjutan', position: { x: 300, y: 0 }, sources: root.sources,
+    };
+    await apply(1, { type: 'addNode', value: related });
+    const state = await cases.read(owner.id, id);
+    const secondary = state.nodes.find(node => node.id !== root.id);
+    assert.equal(state.nodes.find(node => node.id === root.id).isRoot, true);
+    assert.equal(secondary.isRoot, false);
+
+    const edit = value => ({ type: 'editNode', id: root.id, value });
+    await assert.rejects(apply(2, edit({ ...related, label: 'Percobaan mengubah pusat' })), { code: 'CASE_ROOT_NODE_LOCKED' });
+    await assert.rejects(apply(2, { type: 'deleteNode', id: root.id }), { code: 'CASE_ROOT_NODE_LOCKED' });
+    await assert.rejects(apply(2, { type: 'addSource', target: 'node', id: root.id, source: { kind: 'note', text: 'Catatan' } }),
+      { code: 'CASE_ROOT_NODE_LOCKED' });
+    const moved = { x: 42, y: 71 };
+    await apply(2,
+      { type: 'moveNode', id: root.id, position: moved },
+      { type: 'editNode', id: secondary.id, value: { ...related, label: 'Kejadian diperbarui' } },
+      { type: 'addEdge', value: { from: root.id, to: secondary.id, kind: 'REFERENCES', rationale: 'Satu kasus', sources: [] } });
+    const updated = await cases.read(owner.id, id);
+    assert.equal(updated.version, 3);
+    assert.equal(updated.nodes[0].label, root.label);
+    assert.deepEqual(updated.nodes[0].position, moved);
+    assert.equal(updated.nodes[1].label, 'Kejadian diperbarui');
+    assert.equal(updated.edges[0].from, root.id);
+  } finally {
+    await pool.end();
+  }
+});
