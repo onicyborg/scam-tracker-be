@@ -30,7 +30,7 @@ function validNodeDetail({ kind, detail }: Pick<z.infer<typeof nodeFields>, 'kin
 const node = nodeFields.refine(validNodeDetail, { path: ['detail'] });
 const edge = z.object({
   from: identifier, to: identifier, fromSide: z.enum(nodeSides).optional(), toSide: z.enum(nodeSides).optional(),
-  kind: z.enum(relationKinds), rationale: z.string().trim().min(1).max(400), sources: sources.min(1),
+  kind: z.enum(relationKinds), rationale: z.string().trim().min(1).max(400), sources,
 }).strict();
 const event = z.object({
   title, description, date: z.iso.date().nullable(), precision: z.enum(['exact', 'estimated', 'unknown']), sources: sources.min(1),
@@ -50,7 +50,7 @@ export const canvasInput = z.object({
     z.object({ type: z.literal('editNode'), id: identifier, value: nodeUpdate }).strict(),
     z.object({ type: z.literal('moveNode'), id: identifier, position }).strict(),
     z.object({ type: z.literal('deleteNode'), id: identifier }).strict(),
-    z.object({ type: z.literal('addEdge'), value: edge }).strict(),
+    z.object({ type: z.literal('addEdge'), value: edge.extend({ sources: sources.default([]) }) }).strict(),
     z.object({ type: z.literal('editEdge'), id: identifier, value: edgeUpdate }).strict(),
     z.object({ type: z.literal('deleteEdge'), id: identifier }).strict(),
     z.object({ type: z.literal('review'), target: z.enum(['node', 'edge']), id: identifier, status: z.enum(['approved', 'clarification']) }).strict(),
