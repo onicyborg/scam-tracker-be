@@ -8,7 +8,7 @@ import { type Actor, need } from '../core/actor';
 import { AppError, parse } from '../core/errors';
 import { passwordHashing } from '../password';
 import { notifications } from '../schema';
-import { audit, type Context } from './context';
+import { audit, notify, type Context } from './context';
 
 type AccountAuth = ReturnType<typeof createAccountAuth>;
 export const avatarColors = ['teal', 'amber', 'sky', 'violet', 'rose', 'lime', 'slate', 'orange'] as const;
@@ -34,6 +34,15 @@ export function createAccount(ctx: Context, auth: AccountAuth, phoneStatus: (use
   async function readProfile(userId: string) {
     const { rows: [row] } = await vault.query<{ ciphertext: string }>('SELECT ciphertext FROM identity_vault.profiles WHERE user_id = $1', [userId]);
     return row ? open(userId, row.ciphertext) : null;
+  }
+
+  /** Sensitive Super Admin actions confirm the password and a fresh TOTP code. */
+  async function reauth(actor: Actor, headers: IncomingHttpHeaders, password: string, totp: string) {
+    const { rows: [credential] } = await vault.query<{ password: string | null }>(
+      `SELECT password FROM identity_vault.accounts WHERE user_id = $1 AND provider_id = 'credential'`, [actor.id]);
+    if (!credential?.password || !await passwordHashing.verify({ hash: credential.password, password })) throw new AppError(403, 'REAUTH_REQUIRED');
+    try { await auth.auth.api.verifyTOTP({ headers: fromNodeHeaders(headers), body: { code: totp } }); }
+    catch { throw new AppError(403, 'REAUTH_REQUIRED'); }
   }
 
   async function maskedEmail(userId: string) {
@@ -107,11 +116,7 @@ export function createAccount(ctx: Context, auth: AccountAuth, phoneStatus: (use
       }).strict(), body);
       const target = await ctx.actors.userByPublicId(parse(z.uuid(), publicId));
       if (!target) throw new AppError(404, 'USER_NOT_FOUND');
-      const { rows: [credential] } = await vault.query<{ password: string | null }>(
-        `SELECT password FROM identity_vault.accounts WHERE user_id = $1 AND provider_id = 'credential'`, [actor.id]);
-      if (!credential?.password || !await passwordHashing.verify({ hash: credential.password, password: input.password })) throw new AppError(403, 'REAUTH_REQUIRED');
-      try { await auth.auth.api.verifyTOTP({ headers: fromNodeHeaders(headers), body: { code: input.totp } }); }
-      catch { throw new AppError(403, 'REAUTH_REQUIRED'); }
+      await reauth(actor, headers, input.password, input.totp);
       const client = await vault.connect();
       try {
         await client.query('BEGIN');
@@ -133,6 +138,47 @@ export function createAccount(ctx: Context, auth: AccountAuth, phoneStatus: (use
         await client.query('ROLLBACK').catch(() => undefined);
         throw error;
       } finally { client.release(); }
+    },
+
+    /** Super Admin: everyone holding a staff role. */
+    async staff(actorInput: Actor | null) {
+      need(actorInput, 'super');
+      const { rows } = await vault.query<{ publicId: string; alias: string; avatarSeed: string; avatarColor: string; role: string; mfa: boolean }>(
+        `SELECT u.public_id AS "publicId", u.name AS alias, u.avatar_seed AS "avatarSeed", u.avatar_color AS "avatarColor",
+                s.role, u.two_factor_enabled AS mfa
+         FROM identity_vault.staff_roles s JOIN identity_vault.users u ON u.id = s.user_id
+         ORDER BY s.role = 'SUPER_ADMIN' DESC, u.name`);
+      return { items: rows };
+    },
+
+    /** Super Admin grants, changes or removes another account's staff role (re-auth, reason, audited, user notified). */
+    async setStaffRole(actorInput: Actor | null, headers: IncomingHttpHeaders, publicId: string, body: unknown) {
+      const actor = need(actorInput, 'super');
+      const input = parse(z.object({
+        role: z.enum(['MODERATOR', 'SUPER_ADMIN', 'NONE']),
+        reason: z.string().trim().min(5, 'Tulis alasan minimal 5 karakter.').max(300),
+        password: z.string().min(1).max(128), totp: z.string().regex(/^\d{6}$/, 'Kode 6 digit.'),
+      }).strict(), body);
+      const target = await ctx.actors.userByPublicId(parse(z.uuid(), publicId));
+      if (!target) throw new AppError(404, 'USER_NOT_FOUND');
+      // Nobody edits their own role, so the last Super Admin can never lock everyone out.
+      if (target.id === actor.id) throw new AppError(409, 'OWN_ROLE_LOCKED');
+      await reauth(actor, headers, input.password, input.totp);
+      const { rows: [current] } = await vault.query<{ role: string; mfa: boolean }>(
+        `SELECT s.role, u.two_factor_enabled AS mfa FROM identity_vault.users u
+         LEFT JOIN identity_vault.staff_roles s ON s.user_id = u.id WHERE u.id = $1`, [target.id]);
+      const from = current?.role ?? 'NONE';
+      if (from !== input.role) {
+        if (input.role === 'NONE') await vault.query('DELETE FROM identity_vault.staff_roles WHERE user_id = $1', [target.id]);
+        else await vault.query(`INSERT INTO identity_vault.staff_roles (user_id, role) VALUES ($1, $2)
+          ON CONFLICT (user_id) DO UPDATE SET role = EXCLUDED.role`, [target.id, input.role]);
+        await audit(ctx.db, actor.id, 'STAFF_ROLE_CHANGED', 'USER', target.publicId, input.reason, { from, to: input.role });
+        const label = { MODERATOR: 'Moderator', SUPER_ADMIN: 'Super Admin', NONE: '' }[input.role];
+        await notify(ctx.db, target.id, 'STAFF_ROLE', input.role === 'NONE' ? 'Peran staf dicabut' : `Kamu sekarang ${label}`,
+          input.role === 'NONE' ? 'Akses moderasi akunmu sudah dicabut.'
+            : current?.mfa ? 'Menu Moderasi sudah tersedia di akunmu.' : 'Aktifkan autentikasi dua faktor di Akun → Keamanan agar akses moderasi aktif.');
+      }
+      return { role: input.role, mfa: !!current?.mfa };
     },
   };
 }

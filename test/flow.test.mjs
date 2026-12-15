@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { v7 } from 'uuid';
 import { boot } from './helpers.mjs';
@@ -6,6 +7,19 @@ import { boot } from './helpers.mjs';
 let t;
 let reporter, helper, member, guest;
 let code;
+
+/** RFC 6238 code for the base32 secret in a TOTP URI. */
+function totp(uri, offset = 0) {
+  const secret = new URL(uri).searchParams.get('secret').replace(/=+$/, '');
+  let bits = '';
+  for (const char of secret) bits += 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(char.toUpperCase()).toString(2).padStart(5, '0');
+  const key = Buffer.from(bits.match(/.{8}/g).map(byte => parseInt(byte, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000) + offset));
+  const hmac = createHmac('sha1', key).update(counter).digest();
+  const at = hmac[19] & 0xf;
+  return String((hmac.readUInt32BE(at) & 0x7fffffff) % 1_000_000).padStart(6, '0');
+}
 
 before(async () => {
   t = await boot();
@@ -167,6 +181,44 @@ test('flags reach moderators who can hide content', async () => {
   assert.equal(after.body.items[0].body, '');
   const summary = await t.as(helper).get('/api/v1/admin/summary').expect(200);
   assert.equal(summary.body.openFlags, 0);
+});
+
+test('super admins manage staff roles with re-authentication', async () => {
+  const { rows: [owner] } = await t.wiring.vault.query("SELECT id FROM identity_vault.users WHERE name = 'pelapor-satu'");
+  await t.wiring.vault.query("INSERT INTO identity_vault.staff_roles (user_id, role) VALUES ($1, 'SUPER_ADMIN')", [owner.id]);
+  const enable = await t.as(reporter).post('/api/auth/two-factor/enable', { password: reporter.password }).expect(200);
+  const verified = await t.as(reporter).post('/api/auth/two-factor/verify-totp', { code: totp(enable.body.totpURI) }).expect(200);
+  const rotated = verified.headers['set-cookie']?.find(value => value.includes('session_token='));
+  if (rotated) reporter.cookie = rotated.split(';')[0];
+
+  await t.as(helper).get('/api/v1/admin/staff').expect(403, /STAFF_ONLY/);
+  const list = await t.as(reporter).get('/api/v1/admin/staff').expect(200);
+  assert.deepEqual(list.body.items.map(i => [i.alias, i.role]), [['pelapor-satu', 'SUPER_ADMIN'], ['relawan-dua', 'MODERATOR']]);
+
+  const target = (await t.as(reporter).get('/api/v1/admin/users?alias=anggota')).body.items[0];
+  assert.equal(target.role, null);
+  const grant = { role: 'MODERATOR', reason: 'Relawan moderasi baru', password: reporter.password, totp: totp(enable.body.totpURI) };
+  await t.as(helper).put('/api/v1/admin/staff/' + target.publicId, grant).expect(403, /STAFF_ONLY/);
+  await t.as(reporter).put('/api/v1/admin/staff/' + target.publicId, { ...grant, password: 'salah-sandi' }).expect(403, /REAUTH_REQUIRED/);
+  await t.as(reporter).put('/api/v1/admin/staff/' + target.publicId, { ...grant, totp: '000000' }).expect(403, /REAUTH_REQUIRED/);
+  const self = (await t.as(reporter).get('/api/v1/me')).body.persona.publicId;
+  await t.as(reporter).put('/api/v1/admin/staff/' + self, { ...grant, role: 'NONE' }).expect(409, /OWN_ROLE_LOCKED/);
+
+  const granted = await t.as(reporter).put('/api/v1/admin/staff/' + target.publicId, grant).expect(200);
+  assert.deepEqual(granted.body, { role: 'MODERATOR', mfa: false });
+  const me = await t.as(member).get('/api/v1/me').expect(200);
+  assert.equal(me.body.staffRole, null, 'role waits for two-factor authentication');
+  assert.equal(me.body.pendingStaffRole, 'MODERATOR');
+  const inbox = await t.as(member).get('/api/v1/notifications').expect(200);
+  assert.equal(inbox.body.items[0].type, 'STAFF_ROLE');
+  const { rows: trail } = await t.wiring.vault.query('SELECT next_role FROM identity_vault.staff_role_audit WHERE user_id = (SELECT id FROM identity_vault.users WHERE public_id = $1)', [target.publicId]);
+  assert.deepEqual(trail.map(r => r.next_role), ['MODERATOR']);
+
+  await t.as(reporter).put('/api/v1/admin/staff/' + target.publicId, { ...grant, role: 'NONE', reason: 'Masa tugas selesai', totp: totp(enable.body.totpURI) }).expect(200);
+  const after = await t.as(reporter).get('/api/v1/admin/staff').expect(200);
+  assert.equal(after.body.items.some(i => i.publicId === target.publicId), false);
+  const summary = await t.as(reporter).get('/api/v1/admin/summary').expect(200);
+  assert.ok(summary.body.audit.some(row => row.action === 'STAFF_ROLE_CHANGED'));
 });
 
 test('persona changes and public profile', async () => {

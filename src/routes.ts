@@ -110,6 +110,10 @@ export function apiRoutes(origin: string, services: Services, log: { error(data:
   router.post('/admin/moderate', async (req, res) => { res.json(await moderation.moderate(actorOf(res), req.body)); });
   router.get('/admin/users', async (req, res) => { res.json(await moderation.findUser(actorOf(res), req.query.alias)); });
   router.post('/admin/users/:publicId/suspension', async (req, res) => { res.json(await moderation.suspend(actorOf(res), String(req.params.publicId), req.body)); });
+  router.get('/admin/staff', async (_req, res) => { res.json(await account.staff(actorOf(res))); });
+  router.put('/admin/staff/:publicId', async (req, res) => {
+    res.json(await account.setStaffRole(actorOf(res), req.headers, String(req.params.publicId), req.body));
+  });
   router.post('/admin/identity/:publicId/access', async (req, res) => {
     res.json(await account.identity(actorOf(res), req.headers, String(req.params.publicId), req.body));
   });
@@ -135,4 +139,5 @@ export const documentedRoutes = [
   ['get', '/admin/summary', 'Moderation overview'], ['get', '/admin/flags', 'Flag queue'], ['post', '/admin/flags/{id}/resolve', 'Resolve flag'],
   ['post', '/admin/moderate', 'Hide or restore content'], ['get', '/admin/users', 'Find users'],
   ['post', '/admin/users/{publicId}/suspension', 'Suspend or lift'], ['post', '/admin/identity/{publicId}/access', 'Open private identity (Super Admin)'],
+  ['get', '/admin/staff', 'List staff (Super Admin)'], ['put', '/admin/staff/{publicId}', 'Grant, change or remove a staff role (Super Admin)'],
 ] as const;
