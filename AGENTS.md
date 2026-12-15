@@ -1,19 +1,20 @@
 # Panduan agent ScamTracker
 
-Panduan ini berlaku untuk pekerjaan di folder proyek dan di tiga repo ScamTracker.
+Panduan ini berlaku untuk pekerjaan di folder proyek dan di dua repo ScamTracker.
 
 | Repo | Tanggung jawab |
 |---|---|
 | [scam-tracker-fe](https://github.com/onicyborg/scam-tracker-fe) | Frontend Next.js. |
-| [scam-tracker-be](https://github.com/onicyborg/scam-tracker-be) | API NestJS/Express, kontrak, dan migrasi Drizzle. Konfigurasi deployment bersama ada di `deploy/`. |
-| [scam-tracker-worker](https://github.com/onicyborg/scam-tracker-worker) | Pemrosesan job BullMQ. |
+| [scam-tracker-be](https://github.com/onicyborg/scam-tracker-be) | API NestJS/Express, worker latar belakang (`src/worker/`), dan migrasi Drizzle. Konfigurasi deployment bersama ada di `deploy/`. |
+
+Repo `scam-tracker-worker` sudah dilebur ke backend (ADR-011 di SRS v3) dan tidak dipakai lagi.
 
 ## Branch, PR, dan deployment
 
-1. Ambil perubahan terbaru dari remote, lalu buat setiap branch kerja dari `origin/main`. Aturan ini berlaku untuk fitur, perbaikan, dokumentasi, konfigurasi, dan hotfix. Jika branch belum tersedia pada repo baru, berhenti sebelum membuat branch kerja dan periksa status inisialisasi repo.
-2. Commit dan push perubahan ke branch kerja. Gunakan `main` sebagai target pull request. Jalankan pemeriksaan yang relevan sebelum perubahan masuk ke `main`.
+1. Untuk bugfix kecil pada perubahan yang sudah masuk ke `main`, sinkronkan `main` lokal dengan `origin/main`. Kerjakan, uji, commit, dan push perbaikannya langsung ke `main`.
+2. Gunakan branch kerja dari `origin/main` untuk fitur baru, fase pengembangan, dan perubahan besar. Jalankan pemeriksaan yang relevan, lalu ajukan pull request ke `main`. Jika `origin/main` belum tersedia pada repo baru, periksa status inisialisasi repo sebelum membuat branch kerja.
 3. Hanya pemilik proyek yang melakukan merge `main` ke `development` secara manual. Agent dan workflow dilarang membuat commit, push, merge, cherry-pick, reset, atau mutasi lain pada `development`. Operasi baca untuk memeriksa status deployment diperbolehkan.
-4. `development` adalah sumber deployment production. Setelah merge manual oleh pemilik proyek, workflow dapat membangun atau memakai artefak dari commit yang sudah dipromosikan ke `development`. Pemeriksaan branch kerja dan PR ke `main` hanya menjalankan validasi. Jalankan QA dan dry run di lokal atau CI yang terisolasi. Perubahan konfigurasi deployment dan rollback yang memerlukan perubahan Git mengikuti alur branch kerja ke `main`, lalu promosi manual.
+4. `development` adalah sumber deployment production. Setelah merge manual oleh pemilik proyek, workflow dapat membangun atau memakai artefak dari commit yang sudah dipromosikan ke `development`. Pemeriksaan branch kerja, PR, dan push ke `main` hanya menjalankan validasi. Jalankan QA dan dry run di lokal atau CI yang terisolasi. Perubahan konfigurasi deployment dan rollback yang memerlukan perubahan Git mengikuti alur branch kerja ke `main`, lalu promosi manual.
 
 Sertakan aturan ini di root setiap repo saat mulai menyiapkan checkout yang berdiri sendiri. Simpan salinannya sebagai `AGENTS.md` agar aturan terbaca saat agent bekerja dari repo tersebut.
 
@@ -30,7 +31,7 @@ File skill dan acuan produk berada di workspace utama ScamTracker. Saat membaca 
 - Gunakan [Taste Skill](.agents/skills/design-taste-frontend/SKILL.md) sebagai referensi art direction dan komposisi untuk landing page atau halaman produk. Terapkan aset, token, dan kebutuhan aksesibilitas ScamTracker saat mengambil referensi.
 - Baca [effect-ui](.agents/skills/effect-ui/SKILL.md) sebelum membuat, mengubah, atau meninjau UI frontend. Gunakan skill ini sebagai acuan utama untuk animasi dan efek. Batasi efek dekoratif pada halaman pemasaran sesuai katalog, gunakan transisi fungsional pada alur aplikasi, dan hormati `prefers-reduced-motion`. Ikuti Project Brief, PRD, dan SRS sebagai acuan produk.
 - Gunakan [PRD](docs/PRD.md) untuk perilaku produk, [SRS](docs/SRS.md) untuk kontrak teknis, dan [Brand Identity](brand-identity/BRAND_IDENTITY.md) untuk panduan UI. Gunakan [panduan GOWA](docs/GOWA_OTP_INTEGRATION.md) untuk OTP WhatsApp. Jika bekerja dari checkout terpisah, gunakan dokumen tersebut dari workspace desain atau lokasi yang disepakati di repo backend.
-- Pertahankan kontrak OpenAPI dan job yang kompatibel saat repo dirilis terpisah. Tempatkan perubahan skema dan migrasi di backend. Uji versi frontend, backend, dan worker yang akan dirilis bersama.
+- Pertahankan kontrak OpenAPI dan job yang kompatibel saat repo dirilis terpisah. Tempatkan perubahan skema dan migrasi di backend. Uji versi frontend dan backend yang akan dirilis bersama.
 - Jalankan QA browser interaktif melalui Chrome DevTools MCP. Jalankan tes otomatis dan pemeriksaan observabilitas lewat perintah repo, CI, atau API internal. Gunakan data sintetis untuk lokal dan CI, serta laporkan pemeriksaan yang belum bisa dijalankan.
 - Simpan credential di secret manager, GitHub Actions Secrets, atau konfigurasi privat server. Jauhkan secret, OTP, dan data pribadi dari commit, log, serta artefak pengujian.
 

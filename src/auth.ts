@@ -15,7 +15,7 @@ import { passwordHashing } from './password';
 
 export type AuthMail = { to: string; kind: 'verify' | 'reset' | 'change' | 'changed' | 'dispute' | 'notice' | 'draft-expiring'; url: string; deliveryId?: string; expiresOn?: string };
 
-const reservedAlias = /^(admin|administrator|moderator|mod|staff|staf|support|scamtracker|sistem|system)[0-9_-]*$/i;
+export const reservedAlias = /^(admin|administrator|moderator|mod|staff|staf|support|scamtracker|sistem|system|polisi|official|resmi)([0-9_-].*)?$/i;
 
 export function createAccountAuth(pool: Pool, settings: {
   origin: string;

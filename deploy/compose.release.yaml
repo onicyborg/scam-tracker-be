@@ -35,7 +35,9 @@ services:
     restart: unless-stopped
   worker:
     <<: *runtime-security
-    image: ${SCAMTRACKER_WORKER_IMAGE:?Set the immutable worker image ref}
+    # Same image as the API (ADR-011): the worker reads the API env and needs CLAMAV_HOST.
+    image: ${SCAMTRACKER_API_IMAGE:?Set the immutable API image ref}
+    command: ["node", "dist/src/worker/main.js"]
     env_file:
-      - ${SCAMTRACKER_WORKER_ENV_FILE:?Set the private worker env path}
+      - ${SCAMTRACKER_API_ENV_FILE:?Set the private API env path}
     restart: unless-stopped
