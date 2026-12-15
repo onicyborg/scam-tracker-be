@@ -187,6 +187,7 @@ test('super admins manage staff roles with re-authentication', async () => {
   const { rows: [owner] } = await t.wiring.vault.query("SELECT id FROM identity_vault.users WHERE name = 'pelapor-satu'");
   await t.wiring.vault.query("INSERT INTO identity_vault.staff_roles (user_id, role) VALUES ($1, 'SUPER_ADMIN')", [owner.id]);
   const enable = await t.as(reporter).post('/api/auth/two-factor/enable', { password: reporter.password }).expect(200);
+  reporter.totpUri = enable.body.totpURI;
   const verified = await t.as(reporter).post('/api/auth/two-factor/verify-totp', { code: totp(enable.body.totpURI) }).expect(200);
   const rotated = verified.headers['set-cookie']?.find(value => value.includes('session_token='));
   if (rotated) reporter.cookie = rotated.split(';')[0];
@@ -195,7 +196,7 @@ test('super admins manage staff roles with re-authentication', async () => {
   const list = await t.as(reporter).get('/api/v1/admin/staff').expect(200);
   assert.deepEqual(list.body.items.map(i => [i.alias, i.role]), [['pelapor-satu', 'SUPER_ADMIN'], ['relawan-dua', 'MODERATOR']]);
 
-  const target = (await t.as(reporter).get('/api/v1/admin/users?alias=anggota')).body.items[0];
+  const target = (await t.as(reporter).get('/api/v1/admin/users?q=anggota')).body.items[0];
   assert.equal(target.role, null);
   const grant = { role: 'MODERATOR', reason: 'Relawan moderasi baru', password: reporter.password, totp: totp(enable.body.totpURI) };
   await t.as(helper).put('/api/v1/admin/staff/' + target.publicId, grant).expect(403, /STAFF_ONLY/);
@@ -219,6 +220,39 @@ test('super admins manage staff roles with re-authentication', async () => {
   assert.equal(after.body.items.some(i => i.publicId === target.publicId), false);
   const summary = await t.as(reporter).get('/api/v1/admin/summary').expect(200);
   assert.ok(summary.body.audit.some(row => row.action === 'STAFF_ROLE_CHANGED'));
+});
+
+test('staff browse every user with filters; super admins unlock real identity data', async () => {
+  const all = await t.as(helper).get('/api/v1/admin/users').expect(200);
+  assert.equal(all.body.total, 3);
+  assert.deepEqual(all.body.items.map(i => i.alias), ['anggota-tiga', 'relawan-dua', 'pelapor-satu'], 'newest first');
+  assert.equal(all.body.items[0].identity, undefined, 'moderators never see identity data');
+  assert.equal(all.body.unlock, null);
+  const verified = await t.as(helper).get('/api/v1/admin/users?level=VERIFIED').expect(200);
+  assert.deepEqual(verified.body.items.map(i => i.alias).sort(), ['pelapor-satu', 'relawan-dua']);
+  const staff = await t.as(helper).get('/api/v1/admin/users?role=STAFF').expect(200);
+  assert.deepEqual(staff.body.items.map(i => [i.alias, i.role]).sort(), [['pelapor-satu', 'SUPER_ADMIN'], ['relawan-dua', 'MODERATOR']]);
+  const page = await t.as(helper).get('/api/v1/admin/users?cursor=' + (await t.wiring.vault.query("SELECT id FROM identity_vault.users WHERE name = 'relawan-dua'")).rows[0].id).expect(200);
+  assert.deepEqual(page.body.items.map(i => i.alias), ['pelapor-satu']);
+  await t.as(helper).get('/api/v1/admin/users?role=BOSS').expect(422);
+
+  await t.as(helper).post('/api/v1/admin/identity/unlock', {}).expect(403, /STAFF_ONLY/);
+  const totpUri = reporter.totpUri;
+  const unlockBody = { purpose: 'ABUSE_INVESTIGATION', detail: 'Investigasi akun penyalahgunaan sintetis', password: reporter.password, totp: '000000' };
+  await t.as(reporter).post('/api/v1/admin/identity/unlock', unlockBody).expect(403, /REAUTH_REQUIRED/);
+  const unlocked = await t.as(reporter).post('/api/v1/admin/identity/unlock', { ...unlockBody, totp: totp(totpUri) }).expect(200);
+  assert.ok(new Date(unlocked.body.unlock.expiresAt) > new Date());
+  const shown = await t.as(reporter).get('/api/v1/admin/users?q=pelapor').expect(200);
+  assert.equal(shown.body.items[0].identity.email, 'pelapor-satu@example.test');
+  assert.equal(shown.body.items[0].identity.phone.endsWith('801'), true);
+  assert.equal(shown.body.items[0].identity.profile.gender, 'FEMALE');
+  await t.as(reporter).get('/api/v1/admin/users?q=pelapor').expect(200);
+  const { rows: logs } = await t.wiring.vault.query("SELECT purpose FROM identity_vault.identity_access_logs WHERE target_id = (SELECT id FROM identity_vault.users WHERE name = 'pelapor-satu')");
+  assert.deepEqual(logs.map(r => r.purpose), ['ABUSE_INVESTIGATION'], 'one access log per target per unlock');
+  await t.as(reporter).del('/api/v1/admin/identity/unlock').expect(200);
+  const hidden = await t.as(reporter).get('/api/v1/admin/users').expect(200);
+  assert.equal(hidden.body.items[0].identity, undefined);
+  assert.equal(hidden.body.unlock, null);
 });
 
 test('persona changes and public profile', async () => {

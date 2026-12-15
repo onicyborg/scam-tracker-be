@@ -150,19 +150,6 @@ export function createModeration(ctx: Context, reportService: ReportService) {
         createdAt: r.createdAt.toISOString(), actor: personas.get(r.actorId) ?? unknownPersona })) };
     },
 
-    async findUser(actorInput: Actor | null, alias: unknown) {
-      need(actorInput, 'staff');
-      const term = parse(z.string().trim().min(2).max(40), alias).toLowerCase();
-      const { rows } = await ctx.vault.query<{ id: string; publicId: string; alias: string; avatarSeed: string; avatarColor: string; createdAt: Date; role: string | null }>(
-        `SELECT u.id, u.public_id AS "publicId", u.name AS alias, u.avatar_seed AS "avatarSeed", u.avatar_color AS "avatarColor",
-                u.created_at AS "createdAt", s.role
-         FROM identity_vault.users u LEFT JOIN identity_vault.staff_roles s ON s.user_id = u.id
-         WHERE u.name LIKE $1 ORDER BY u.name LIMIT 20`, [term.replace(/[%_\\]/g, m => '\\' + m) + '%']);
-      const blocked = rows.length ? await db.select().from(suspensions).where(and(inArray(suspensions.userId, rows.map(r => r.id)),
-        or(isNull(suspensions.until), gt(suspensions.until, new Date())))) : [];
-      return { items: rows.map(({ id, createdAt, ...p }) => ({ ...p, createdAt: createdAt.toISOString(), suspended: blocked.find(b => b.userId === id)?.reason ?? null })) };
-    },
-
     async notifications(actorInput: Actor | null) {
       const actor = need(actorInput, 'member');
       const rows = await db.select().from(notifications).where(eq(notifications.userId, actor.id)).orderBy(desc(notifications.id)).limit(60);

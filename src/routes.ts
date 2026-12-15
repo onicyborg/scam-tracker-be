@@ -108,7 +108,10 @@ export function apiRoutes(origin: string, services: Services, log: { error(data:
   router.get('/admin/flags', async (req, res) => { res.json(await moderation.queue(actorOf(res), req.query)); });
   router.post('/admin/flags/:id/resolve', async (req, res) => { res.json(await moderation.resolve(actorOf(res), String(req.params.id), req.body)); });
   router.post('/admin/moderate', async (req, res) => { res.json(await moderation.moderate(actorOf(res), req.body)); });
-  router.get('/admin/users', async (req, res) => { res.json(await moderation.findUser(actorOf(res), req.query.alias)); });
+  router.get('/admin/users', async (req, res) => { res.json(await account.directory(actorOf(res), req.query)); });
+  router.get('/admin/identity/unlock', async (_req, res) => { res.json(await account.identityUnlock(actorOf(res))); });
+  router.post('/admin/identity/unlock', async (req, res) => { res.json(await account.unlockIdentity(actorOf(res), req.headers, req.body)); });
+  router.delete('/admin/identity/unlock', async (_req, res) => { res.json(await account.lockIdentity(actorOf(res))); });
   router.post('/admin/users/:publicId/suspension', async (req, res) => { res.json(await moderation.suspend(actorOf(res), String(req.params.publicId), req.body)); });
   router.get('/admin/staff', async (_req, res) => { res.json(await account.staff(actorOf(res))); });
   router.put('/admin/staff/:publicId', async (req, res) => {
@@ -137,7 +140,9 @@ export const documentedRoutes = [
   ['post', '/reports/{code}/exports', 'Request a PDF export'], ['get', '/exports/{id}', 'Export status'], ['get', '/exports/{id}/file', 'Download export'],
   ['post', '/flags', 'Flag content or dispute'], ['get', '/notifications', 'Notifications'], ['post', '/notifications/read', 'Mark read'],
   ['get', '/admin/summary', 'Moderation overview'], ['get', '/admin/flags', 'Flag queue'], ['post', '/admin/flags/{id}/resolve', 'Resolve flag'],
-  ['post', '/admin/moderate', 'Hide or restore content'], ['get', '/admin/users', 'Find users'],
+  ['post', '/admin/moderate', 'Hide or restore content'], ['get', '/admin/users', 'Browse users with filters'],
   ['post', '/admin/users/{publicId}/suspension', 'Suspend or lift'], ['post', '/admin/identity/{publicId}/access', 'Open private identity (Super Admin)'],
+  ['get', '/admin/identity/unlock', 'Identity unlock status (Super Admin)'], ['post', '/admin/identity/unlock', 'Show real identity data for 30 minutes (Super Admin)'],
+  ['delete', '/admin/identity/unlock', 'Hide real identity data again (Super Admin)'],
   ['get', '/admin/staff', 'List staff (Super Admin)'], ['put', '/admin/staff/{publicId}', 'Grant, change or remove a staff role (Super Admin)'],
 ] as const;

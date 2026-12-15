@@ -69,7 +69,7 @@ export function createServices(env = process.env, overrides: { storage?: Storage
       discovery: createDiscovery(ctx, reports),
       discussion: createDiscussion(ctx, reports),
       moderation: createModeration(ctx, reports),
-      account: createAccount(ctx, auth, id => phone.status(id)),
+      account: createAccount(ctx, auth, id => phone.status(id), redis),
     },
     accountHandler: accountRoutes(account.APP_ORIGIN, auth.auth, phone, emailChange,
       async id => (await vault.query<{ role: string }>('SELECT role FROM identity_vault.staff_roles WHERE user_id = $1', [id])).rows[0]?.role),

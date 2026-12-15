@@ -1,5 +1,6 @@
 import { fromNodeHeaders } from 'better-auth/node';
 import { and, eq, isNull, sql } from 'drizzle-orm';
+import type { Redis } from 'ioredis';
 import type { IncomingHttpHeaders } from 'node:http';
 import { v7 } from 'uuid';
 import { z } from 'zod';
@@ -26,8 +27,28 @@ const profileInput = z.object({
 }, { path: ['birthDate'], message: 'Usia minimal 13 tahun.' });
 export type PrivateProfile = z.infer<typeof profileInput>;
 
-export function createAccount(ctx: Context, auth: AccountAuth, phoneStatus: (userId: string) => Promise<{ verified: boolean; masked: string | null }>) {
+const identityPurpose = z.enum(['DEFAMATION_CASE', 'ABUSE_INVESTIGATION', 'LAW_ENFORCEMENT_REQUEST', 'ACCOUNT_RECOVERY']);
+/** How long one Super Admin re-authentication shows real identity data in the user directory. */
+export const identityUnlockSeconds = 30 * 60;
+type Unlock = { purpose: string; at: string; until: string };
+
+const directoryQuery = z.object({
+  q: z.string().trim().max(40).default(''),
+  role: z.enum(['ANY', 'STAFF', 'SUPER_ADMIN', 'MODERATOR', 'NONE']).default('ANY'),
+  level: z.enum(['ANY', 'VERIFIED', 'MEMBER', 'UNVERIFIED_EMAIL']).default('ANY'),
+  status: z.enum(['ANY', 'ACTIVE', 'SUSPENDED']).default('ANY'),
+  cursor: z.uuid().optional(),
+});
+
+export function createAccount(ctx: Context, auth: AccountAuth, phoneStatus: (userId: string) => Promise<{ verified: boolean; masked: string | null }>, redis: Redis) {
   const { vault } = ctx;
+  const unlockKey = (sessionId: string) => 'identity-unlock:' + sessionId;
+
+  async function unlockOf(actor: Actor) {
+    if (actor.staffRole !== 'SUPER_ADMIN') return null;
+    const raw = await redis.get(unlockKey(actor.sessionId));
+    return raw ? JSON.parse(raw) as Unlock : null;
+  }
   const seal = (userId: string, profile: PrivateProfile) => auth.identity.seal('profile:' + userId, JSON.stringify(profile));
   const open = (userId: string, ciphertext: string) => JSON.parse(auth.identity.open('profile:' + userId, ciphertext)) as PrivateProfile;
 
@@ -110,7 +131,7 @@ export function createAccount(ctx: Context, auth: AccountAuth, phoneStatus: (use
     async identity(actorInput: Actor | null, headers: IncomingHttpHeaders, publicId: string, body: unknown) {
       const actor = need(actorInput, 'super');
       const input = parse(z.object({
-        purpose: z.enum(['DEFAMATION_CASE', 'ABUSE_INVESTIGATION', 'LAW_ENFORCEMENT_REQUEST', 'ACCOUNT_RECOVERY']),
+        purpose: identityPurpose,
         detail: z.string().trim().min(10, 'Jelaskan konteksnya minimal 10 karakter.').max(500),
         password: z.string().min(1).max(128), totp: z.string().regex(/^\d{6}$/, 'Kode 6 digit.'),
       }).strict(), body);
@@ -138,6 +159,102 @@ export function createAccount(ctx: Context, auth: AccountAuth, phoneStatus: (use
         await client.query('ROLLBACK').catch(() => undefined);
         throw error;
       } finally { client.release(); }
+    },
+
+    /** Staff: browse every account with filters. Super Admins with an active unlock also see real identity data (each target logged once per unlock). */
+    async directory(actorInput: Actor | null, query: unknown) {
+      const actor = need(actorInput, 'staff');
+      const input = parse(directoryQuery, query);
+      const { rows: blockedRows } = await ctx.app.query<{ userId: string; reason: string }>(
+        'SELECT user_id AS "userId", reason FROM public.suspensions WHERE until IS NULL OR until > now()');
+      const blocked = new Map(blockedRows.map(row => [row.userId, row.reason]));
+      const where: string[] = [];
+      const args: unknown[] = [];
+      const arg = (value: unknown) => { args.push(value); return '$' + args.length; };
+      if (input.q) where.push(`u.name LIKE ${arg('%' + input.q.toLowerCase().replace(/[%_\\]/g, m => '\\' + m) + '%')}`);
+      if (input.role === 'STAFF') where.push('s.role IS NOT NULL');
+      else if (input.role === 'NONE') where.push('s.role IS NULL');
+      else if (input.role !== 'ANY') where.push(`s.role = ${arg(input.role)}`);
+      const verified = 'u.email_verified AND p.user_id IS NOT NULL AND pr.user_id IS NOT NULL';
+      if (input.level === 'VERIFIED') where.push(verified);
+      else if (input.level === 'MEMBER') where.push(`u.email_verified AND NOT (${verified})`);
+      else if (input.level === 'UNVERIFIED_EMAIL') where.push('NOT u.email_verified');
+      if (input.status !== 'ANY') where.push(`${input.status === 'SUSPENDED' ? '' : 'NOT '}(u.id = ANY(${arg([...blocked.keys()])}::uuid[]))`);
+      const from = `FROM identity_vault.users u
+        LEFT JOIN identity_vault.staff_roles s ON s.user_id = u.id
+        LEFT JOIN identity_vault.verified_phones p ON p.user_id = u.id
+        LEFT JOIN identity_vault.profiles pr ON pr.user_id = u.id`;
+      const filter = where.length ? 'WHERE ' + where.join(' AND ') : '';
+      const { rows: [{ total }] } = await vault.query<{ total: number }>(`SELECT count(*)::int AS total ${from} ${filter}`, args);
+      const page = input.cursor ? `${filter ? filter + ' AND' : 'WHERE'} u.id < ${arg(input.cursor)}` : filter;
+      const { rows } = await vault.query<{
+        id: string; publicId: string; alias: string; avatarSeed: string; avatarColor: string; createdAt: Date; role: string | null;
+        mfa: boolean; emailVerified: boolean; phoneVerified: boolean; profileComplete: boolean;
+        email: string; emailCiphertext: string; phoneCiphertext: string | null; profileCiphertext: string | null;
+      }>(`SELECT u.id, u.public_id AS "publicId", u.name AS alias, u.avatar_seed AS "avatarSeed", u.avatar_color AS "avatarColor",
+          u.created_at AS "createdAt", s.role, u.two_factor_enabled AS mfa, u.email_verified AS "emailVerified",
+          (p.user_id IS NOT NULL) AS "phoneVerified", (pr.user_id IS NOT NULL) AS "profileComplete",
+          u.email, u.email_ciphertext AS "emailCiphertext", p.ciphertext AS "phoneCiphertext", pr.ciphertext AS "profileCiphertext"
+        ${from} ${page} ORDER BY u.id DESC LIMIT 26`, args);
+      const items = rows.slice(0, 25);
+      const unlock = await unlockOf(actor);
+      if (unlock && items.length) {
+        const key = unlockKey(actor.sessionId) + ':logged';
+        const pipeline = redis.multi();
+        for (const row of items) pipeline.sadd(key, row.id);
+        pipeline.expireat(key, Math.ceil(new Date(unlock.until).getTime() / 1000));
+        const added = (await pipeline.exec())?.slice(0, items.length).map(([, n]) => n === 1) ?? [];
+        const fresh = items.filter((_, index) => added[index]);
+        if (fresh.length) {
+          await vault.query(`INSERT INTO identity_vault.identity_access_logs (id, actor_id, target_id, purpose, reauth_at)
+            SELECT unnest($1::uuid[]), $2, unnest($3::uuid[]), $4, $5`, [fresh.map(() => v7()), actor.id, fresh.map(row => row.id), unlock.purpose, unlock.at]);
+        }
+      }
+      return {
+        total, nextCursor: rows.length > 25 ? items.at(-1)!.id : null,
+        unlock: unlock ? { purpose: unlock.purpose, expiresAt: unlock.until } : null,
+        items: items.map(row => ({
+          publicId: row.publicId, alias: row.alias, avatarSeed: row.avatarSeed, avatarColor: row.avatarColor,
+          createdAt: row.createdAt.toISOString(), role: row.role, mfa: row.mfa,
+          emailVerified: row.emailVerified, phoneVerified: row.phoneVerified, profileComplete: row.profileComplete,
+          level: row.emailVerified && row.phoneVerified && row.profileComplete ? 'VERIFIED' : 'MEMBER',
+          suspended: blocked.get(row.id) ?? null,
+          identity: unlock ? {
+            email: auth.identity.open('auth-email:' + row.email, row.emailCiphertext),
+            phone: row.phoneCiphertext ? auth.identity.open('verified-phone:' + row.id, row.phoneCiphertext) : null,
+            profile: row.profileCiphertext ? open(row.id, row.profileCiphertext) : null,
+          } : undefined,
+        })),
+      };
+    },
+
+    async identityUnlock(actorInput: Actor | null) {
+      const actor = need(actorInput, 'super');
+      const unlock = await unlockOf(actor);
+      return { unlock: unlock ? { purpose: unlock.purpose, expiresAt: unlock.until } : null };
+    },
+
+    /** Super Admin re-authenticates once to show real identity data in the directory for a limited time. */
+    async unlockIdentity(actorInput: Actor | null, headers: IncomingHttpHeaders, body: unknown) {
+      const actor = need(actorInput, 'super');
+      const input = parse(z.object({
+        purpose: identityPurpose,
+        detail: z.string().trim().min(10, 'Jelaskan konteksnya minimal 10 karakter.').max(500),
+        password: z.string().min(1).max(128), totp: z.string().regex(/^\d{6}$/, 'Kode 6 digit.'),
+      }).strict(), body);
+      await reauth(actor, headers, input.password, input.totp);
+      const now = new Date();
+      const unlock: Unlock = { purpose: input.purpose, at: now.toISOString(), until: new Date(now.getTime() + identityUnlockSeconds * 1000).toISOString() };
+      await redis.multi().set(unlockKey(actor.sessionId), JSON.stringify(unlock), 'EX', identityUnlockSeconds)
+        .del(unlockKey(actor.sessionId) + ':logged').exec();
+      await audit(ctx.db, actor.id, 'IDENTITY_UNLOCKED', 'USER', actor.publicId, input.detail, { purpose: input.purpose, minutes: identityUnlockSeconds / 60 });
+      return { unlock: { purpose: unlock.purpose, expiresAt: unlock.until } };
+    },
+
+    async lockIdentity(actorInput: Actor | null) {
+      const actor = need(actorInput, 'super');
+      await redis.del(unlockKey(actor.sessionId), unlockKey(actor.sessionId) + ':logged');
+      return { unlock: null };
     },
 
     /** Super Admin: everyone holding a staff role. */
