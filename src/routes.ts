@@ -20,10 +20,11 @@ export type Services = {
 };
 
 const actorOf = (res: Response) => res.locals.actor as Actor | null;
-const send = (res: Response, file: { bytes: Buffer; mime: string; name: string }, inline: boolean) => {
+const send = (res: Response, file: { bytes: Buffer; mime: string; name: string }, inline: boolean, noStore = true) => {
+  if (noStore) res.set('Cache-Control', 'private, no-store');
   res.set({
-    'Content-Type': file.mime, 'Content-Length': String(file.bytes.length), 'Cache-Control': 'private, no-store',
-    'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox",
+    'Content-Type': file.mime, 'Content-Length': String(file.bytes.length),
+    'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox",
     'Content-Disposition': (inline ? 'inline' : 'attachment') + "; filename*=UTF-8''" + encodeURIComponent(file.name),
   }).end(file.bytes);
 };
@@ -90,7 +91,26 @@ export function apiRoutes(origin: string, services: Services, log: { error(data:
   router.get('/uploads/:id', async (req, res) => { res.json(await discussion.uploadStatus(actorOf(res), String(req.params.id))); });
   router.get('/files/:id', async (req: Request, res) => {
     const file = await discussion.file(actorOf(res), String(req.params.id));
-    send(res, file, file.mime.startsWith('image/') && req.query.download !== '1');
+    const image = file.mime.startsWith('image/');
+    const video = file.mime.startsWith('video/');
+    const thumb = image && req.query.thumb === '1';
+    // Clean files never change, so the browser may keep them briefly; the permission check above still runs on every request.
+    const etag = `"${file.sha256 ?? file.id}${thumb ? '-t' : ''}"`;
+    res.set({ ETag: etag, 'Cache-Control': 'private, max-age=600', 'Accept-Ranges': video ? 'bytes' : 'none' });
+    if (req.get('if-none-match') === etag) { res.status(304).end(); return; }
+    const inline = (image || video) && req.query.download !== '1';
+    const range = video ? /^bytes=(\d*)-(\d*)$/.exec(req.get('range') ?? '') : null;
+    if (range && (range[1] || range[2])) {
+      const start = range[1] ? Number(range[1]) : Math.max(0, file.size - Number(range[2]));
+      const end = range[1] && range[2] ? Math.min(Number(range[2]), file.size - 1) : range[1] ? Math.min(start + 2 * 1024 * 1024 - 1, file.size - 1) : file.size - 1;
+      if (start >= file.size || end < start) { res.status(416).set('Content-Range', `bytes */${file.size}`).end(); return; }
+      const bytes = await file.range(start, end);
+      res.status(206).set('Content-Range', `bytes ${start}-${start + bytes.length - 1}/${file.size}`);
+      send(res, { bytes, mime: file.mime, name: file.name }, inline, false);
+      return;
+    }
+    const bytes = await file.read(thumb);
+    send(res, { bytes, mime: file.mime, name: file.name }, inline, false);
   });
 
   router.post('/reports/:code/exports', async (req, res) => { res.status(202).json(await moderation.requestExport(actorOf(res), String(req.params.code))); });

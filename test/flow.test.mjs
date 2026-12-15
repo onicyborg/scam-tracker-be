@@ -142,6 +142,30 @@ test('rejected uploads never become evidence', async () => {
   await t.jobs.drain();
 });
 
+test('chat accepts video with ranged playback; files are cacheable and have thumbnails', async () => {
+  const box = (type, ...children) => { const body = Buffer.concat(children); const head = Buffer.alloc(8); head.writeUInt32BE(8 + body.length); head.write(type, 4, 'latin1'); return Buffer.concat([head, body]); };
+  const video = Buffer.concat([box('ftyp', Buffer.from('isom\0\0\0\0')), box('moov', box('udta', Buffer.from('+01.0+02.0/'))), box('mdat', Buffer.alloc(4096, 7))]);
+  const send = (purpose, mime, bytes) => t.api.post('/api/v1/uploads?purpose=' + purpose).set('Origin', 'https://scamtracker.example.com')
+    .set('Cookie', reporter.cookie).set('Content-Type', mime).set('X-File-Name', 'rekaman.mp4').send(bytes);
+  await send('EVIDENCE', 'video/mp4', video).expect(415);
+  const created = await send('CHAT', 'video/mp4', video).expect(201);
+  await t.jobs.drain();
+  const status = await t.as(reporter).get('/api/v1/uploads/' + created.body.id).expect(200);
+  assert.equal(status.body.status, 'CLEAN');
+  const raw = (req) => req.buffer(true).parse((res, cb) => { const chunks = []; res.on('data', c => chunks.push(c)); res.on('end', () => cb(null, Buffer.concat(chunks))); });
+  const part = await raw(t.as(reporter).get('/api/v1/files/' + created.body.id).set('Range', 'bytes=0-99')).expect(206);
+  assert.equal(part.headers['content-range'], 'bytes 0-99/' + video.length);
+  assert.equal(part.body.length, 100);
+  const full = await raw(t.as(reporter).get('/api/v1/files/' + created.body.id)).expect(200);
+  assert.equal(full.body.includes(Buffer.from('+01.0+02.0/')), false);
+
+  const image = await t.upload(reporter, 'CHAT');
+  const first = await raw(t.as(reporter).get('/api/v1/files/' + image + '?thumb=1')).expect(200);
+  assert.match(first.headers['cache-control'], /private, max-age=/);
+  await t.as(reporter).get('/api/v1/files/' + image + '?thumb=1').set('If-None-Match', first.headers.etag).expect(304);
+  await t.as(member).get('/api/v1/files/' + image).expect(404);
+});
+
 test('exports render a PDF for verified users', async () => {
   await t.as(member).post(`/api/v1/reports/${code}/exports`).expect(403);
   const job = await t.as(helper).post(`/api/v1/reports/${code}/exports`).expect(202);

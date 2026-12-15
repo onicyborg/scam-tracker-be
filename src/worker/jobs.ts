@@ -6,7 +6,7 @@ import { notify } from '../domain/context';
 import { categories, district, intelKinds, providerLabel } from '../domain/reference';
 import { attachments, exportsTable, intelItems, reports } from '../schema';
 import { renderReportPdf } from './export-pdf';
-import { magicType, safeImage } from './files';
+import { magicType, safeImage, stripVideoMetadata, thumbnail } from './files';
 
 export type Scanner = (bytes: Buffer) => Promise<boolean>;
 type Log = { info(data: object, message: string): void; error(data: object, message: string): void };
@@ -39,6 +39,10 @@ export function createJobs(ctx: Context, scan: Scanner, appOrigin: string, log: 
       if (mime.startsWith('image/')) {
         try { output = await safeImage(bytes); mime = 'image/webp'; }
         catch { return await reject('Gambar tidak dapat dibaca.'), true; }
+        await storage.put('thumbs/' + id, await thumbnail(output), mime);
+      } else if (mime === 'video/mp4' || mime === 'video/quicktime') {
+        try { output = stripVideoMetadata(bytes); }
+        catch { return await reject('Video tidak dapat dibaca.'), true; }
       }
       const key = 'files/' + id;
       await storage.put(key, output, mime);
@@ -100,6 +104,7 @@ export function createJobs(ctx: Context, scan: Scanner, appOrigin: string, log: 
       sql`NOT EXISTS (SELECT 1 FROM messages m WHERE m.attachment_id = ${attachments.id})`)).limit(100);
     for (const file of orphans) {
       if (file.key !== 'pending') await storage.remove(file.key).catch(() => undefined);
+      await storage.remove('thumbs/' + file.id).catch(() => undefined);
       await db.delete(attachments).where(eq(attachments.id, file.id));
     }
     const expired = await db.select().from(exportsTable).where(and(eq(exportsTable.status, 'READY'), lt(exportsTable.expiresAt, new Date()))).limit(100);
