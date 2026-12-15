@@ -1,5 +1,5 @@
 import districtList from '../../contracts/districts.json';
-import { parseQris } from '../../contracts/qris-v1';
+import { parseQris, qrisMerchant } from '../../contracts/qris-v1';
 import { AppError } from '../core/errors';
 import { banks, wallets } from './providers';
 
@@ -42,7 +42,7 @@ const providerIndex = new Map<string, string>([
 ]);
 export const providerLabel = (kind: string, provider: string | null) => provider ? providerIndex.get(kind + ':' + provider) ?? null : null;
 
-export type Normalized = { provider: string | null; identifier: string | null; label: string };
+export type Normalized = { provider: string | null; identifier: string | null; label: string; details?: { ownerName?: string; city?: string } };
 
 const invalid = (field: string, message: string) => new AppError(422, 'INVALID_REQUEST', { fieldErrors: { [field]: message } });
 
@@ -79,7 +79,8 @@ export function normalizeIdentifier(kind: string, provider: string | null | unde
     case 'QRIS': {
       const parsed = parseQris(text);
       if (parsed.status !== 'VALID') throw invalid('value', 'Kode QRIS tidak terbaca atau tidak memuat NMID.');
-      return { provider: null, identifier: parsed.nmid, label: 'QRIS ' + parsed.nmid };
+      const merchant = qrisMerchant(text);
+      return { provider: null, identifier: parsed.nmid, label: 'QRIS ' + parsed.nmid, details: merchant ? { ownerName: merchant.name, city: merchant.city } : undefined };
     }
     case 'WEBSITE': {
       const candidate = /^https?:\/\//i.test(text) ? text : 'https://' + text;
@@ -110,6 +111,9 @@ export function mask(kind: string, identifier: string | null, label: string) {
   if (kind === 'QRIS') return 'QRIS ID••••' + identifier.slice(-4);
   return label;
 }
+
+/** "Budi Santoso" -> "B••• S•••": enough to compare with a receipt, not enough to read the name. */
+export const maskName = (name: string) => name.split(/\s+/).filter(Boolean).map(word => word[0] + '•'.repeat(Math.min(4, Math.max(2, word.length - 1)))).join(' ');
 
 export function reference() {
   return {

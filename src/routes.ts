@@ -8,6 +8,7 @@ import { uploadLimit, uploadTypes, type createDiscussion } from './domain/discus
 import type { createModeration } from './domain/moderation';
 import { districts, reference } from './domain/reference';
 import type { ReportService } from './domain/reports';
+import type { createSitePreview } from './domain/site-preview';
 
 export type Services = {
   actors: Actors;
@@ -17,6 +18,7 @@ export type Services = {
   discussion: ReturnType<typeof createDiscussion>;
   moderation: ReturnType<typeof createModeration>;
   account: ReturnType<typeof createAccount>;
+  sites: ReturnType<typeof createSitePreview>;
 };
 
 const actorOf = (res: Response) => res.locals.actor as Actor | null;
@@ -30,7 +32,7 @@ const send = (res: Response, file: { bytes: Buffer; mime: string; name: string }
 };
 
 export function apiRoutes(origin: string, services: Services, log: { error(data: object, message: string): void }) {
-  const { actors, reports, discovery, discussion, moderation, account } = services;
+  const { actors, reports, discovery, discussion, moderation, account, sites } = services;
   const router = Router();
 
   router.use((req, res, next) => {
@@ -81,6 +83,7 @@ export function apiRoutes(origin: string, services: Services, log: { error(data:
   router.post('/reports/:code/withdraw', async (req, res) => { res.json(await reports.withdraw(actorOf(res), String(req.params.code), req.body)); });
   router.post('/reports/:code/intel', async (req, res) => { res.status(201).json(await reports.propose(actorOf(res), String(req.params.code), req.body)); });
   router.post('/intel/:id/decision', async (req, res) => { res.json(await reports.decide(actorOf(res), String(req.params.id), req.body)); });
+  router.get('/intel/:id/preview', async (req, res) => { res.json(await sites.preview(actorOf(res), String(req.params.id), req.ip ?? 'unknown')); });
   router.delete('/intel/:id', async (req, res) => { res.json(await reports.retract(actorOf(res), String(req.params.id))); });
 
   router.get('/reports/:code/messages', async (req, res) => {
@@ -155,7 +158,7 @@ export const documentedRoutes = [
   ['get', '/me/reports', 'Own reports'], ['get', '/reports', 'Browse published reports'], ['post', '/reports', 'Publish a report'],
   ['get', '/reports/{code}', 'Report with information tree'], ['post', '/reports/{code}/withdraw', 'Withdraw own report'],
   ['post', '/reports/{code}/intel', 'Add or propose information'], ['post', '/intel/{id}/decision', 'Approve or reject a proposal'],
-  ['delete', '/intel/{id}', 'Retract own proposal'], ['get', '/reports/{code}/messages', 'Discussion history'],
+  ['get', '/intel/{id}/preview', 'Preview of a reported website'], ['delete', '/intel/{id}', 'Retract own proposal'], ['get', '/reports/{code}/messages', 'Discussion history'],
   ['post', '/reports/{code}/messages', 'Post a message'], ['get', '/messages/{id}', 'Read one message'],
   ['post', '/reports/{code}/exports', 'Request a PDF export'], ['get', '/exports/{id}', 'Export status'], ['get', '/exports/{id}/file', 'Download export'],
   ['post', '/flags', 'Flag content or dispute'], ['get', '/notifications', 'Notifications'], ['post', '/notifications/read', 'Mark read'],

@@ -298,3 +298,53 @@ test('reporters can withdraw; mutations need the app origin', async () => {
   const check = await guest.post('/api/v1/checks', { type: 'BANK', provider: 'bca', value: '0123456789' }).expect(200);
   assert.equal(check.body.status, 'NO_REPORTS_FOUND');
 });
+
+test('canvas details: recipient names, QRIS image, approximate points, repeat targets, site previews', async () => {
+  const { qrisCrc } = await import('../dist/contracts/qris-v1.js');
+  const tlv = (tag, value) => tag + String(value.length).padStart(2, '0') + value;
+  const content = '000201010211' + tlv('51', tlv('00', 'ID.CO.QRIS.WWW') + tlv('02', 'ID1020000000777')) + '5204581253033605802ID'
+    + tlv('59', 'TOKO SINTETIS') + tlv('60', 'BANDUNG') + '6304';
+  const earlier = await t.upload(helper);
+  await t.as(helper).post('/api/v1/reports', {
+    title: 'Rekening yang sama dipakai menipu', category: 'JUAL_BELI', lossAmount: 2000000, districtCode: 'a17824705',
+    story: 'Pelaku memakai rekening ini untuk menjual barang fiktif di grup media sosial lalu menghilang setelah transfer.',
+    targets: [{ kind: 'BANK', provider: 'bca', value: '0987654321' }], attachmentIds: [earlier], agreeTerms: true, agreePrivacy: true,
+  }).set('Idempotency-Key', v7()).expect(201);
+  const evidence = await t.upload(reporter);
+  const qrisImage = await t.upload(reporter, 'INTEL');
+  const body = {
+    title: 'Toko daring palsu meminta transfer', category: 'JUAL_BELI',
+    story: 'Penjual meminta transfer ke rekening dan QRIS yang sama dengan laporan lain, lalu menghilang setelah uang dikirim.',
+    lossAmount: 1200000, districtCode: 'a17824705', point: { lat: -6.912345, lng: 107.612345 },
+    targets: [
+      { kind: 'BANK', provider: 'bca', value: '0987654321', ownerName: 'Budi Santoso' },
+      { kind: 'QRIS', value: content + qrisCrc(content), attachmentId: qrisImage },
+      { kind: 'WEBSITE', value: 'toko-palsu.example' },
+    ],
+    attachmentIds: [evidence], agreeTerms: true, agreePrivacy: true,
+  };
+  const outside = await t.as(reporter).post('/api/v1/reports', { ...body, point: { lat: 51.5, lng: -0.1 } }).set('Idempotency-Key', v7()).expect(422);
+  assert.ok(outside.body.fieldErrors['point.lat']);
+  const created = await t.as(reporter).post('/api/v1/reports', body).set('Idempotency-Key', v7()).expect(201);
+
+  const asGuest = (await guest.get('/api/v1/reports/' + created.body.code).expect(200)).body.intel;
+  const bank = asGuest.find(i => i.kind === 'BANK');
+  assert.equal(bank.details.ownerName, 'B••• S••••', 'guests see a masked recipient name');
+  assert.deepEqual(bank.seenIn, { reports: 1, loss: 2000000 }, 'the same account appears in the earlier report');
+  const qris = asGuest.find(i => i.kind === 'QRIS');
+  assert.equal(qris.attachment, null, 'guests do not get the QRIS image');
+  assert.equal(qris.details.city, 'BANDUNG');
+  assert.deepEqual(asGuest.find(i => i.kind === 'LOCATION').point, { lat: -6.912, lng: 107.612 });
+
+  const asMember = (await t.as(member).get('/api/v1/reports/' + created.body.code).expect(200)).body.intel;
+  assert.equal(asMember.find(i => i.kind === 'BANK').details.ownerName, 'Budi Santoso');
+  const image = asMember.find(i => i.kind === 'QRIS');
+  assert.equal(image.details.ownerName, 'TOKO SINTETIS');
+  assert.equal(image.attachment.id, qrisImage);
+  await t.as(member).get('/api/v1/files/' + qrisImage).expect(200);
+
+  const site = asMember.find(i => i.kind === 'WEBSITE');
+  const preview = await guest.get('/api/v1/intel/' + site.id + '/preview').expect(200);
+  assert.equal(preview.body.title, 'Toko Palsu Sintetis');
+  await guest.get('/api/v1/intel/' + bank.id + '/preview').expect(404);
+});

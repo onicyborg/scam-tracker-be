@@ -18,13 +18,14 @@ import { createDiscovery } from './domain/discovery';
 import { createDiscussion } from './domain/discussion';
 import { createModeration } from './domain/moderation';
 import { createReportService } from './domain/reports';
+import { createSitePreview, fetchPreview } from './domain/site-preview';
 import { createEmailChange } from './email-change';
 import { createPhoneVerification } from './phone';
 import { gowaDelivery } from './phone-delivery';
 import { reservePhoneDelivery } from './phone-rate-limit';
 
 /** Wires every dependency from the environment. Shared by the API, the worker and the tests. */
-export function createServices(env = process.env, overrides: { storage?: Storage; sendEmail?(message: AuthMail): Promise<void> } = {}) {
+export function createServices(env = process.env, overrides: { storage?: Storage; sendEmail?(message: AuthMail): Promise<void>; fetchPreview?: typeof fetchPreview } = {}) {
   const config = readConfig(env);
   const account = readAccountConfig({ ACCOUNT_AUTH_ENABLED: 'true', ...env })!;
   const app = new Pool({ connectionString: config.DATABASE_URL, connectionTimeoutMillis: 3000, max: 10 });
@@ -69,6 +70,7 @@ export function createServices(env = process.env, overrides: { storage?: Storage
       discovery: createDiscovery(ctx, reports),
       discussion: createDiscussion(ctx, reports),
       moderation: createModeration(ctx, reports),
+      sites: createSitePreview(ctx, overrides.fetchPreview),
       account: createAccount(ctx, auth, id => phone.status(id), redis),
     },
     accountHandler: accountRoutes(account.APP_ORIGIN, auth.auth, phone, emailChange,
