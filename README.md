@@ -21,7 +21,8 @@ Worker memakai antrean berbasis tabel PostgreSQL (`FOR UPDATE SKIP LOCKED`), jad
 1. Siapkan PostgreSQL 18, Redis, dan ClamAV (atau `SCANNER=none` khusus lokal).
 2. Salin `.env.example` menjadi `.env` lalu isi. Untuk QA pakai `EMAIL_PROVIDER=mock`, `OTP_PROVIDER=mock`, dan `STORAGE_DRIVER=local`.
 3. `pnpm build && pnpm db:migrate`.
-4. `pnpm start:dev` untuk API (port 3001, internal 3002) dan `pnpm start:worker` untuk worker.
+4. `pnpm start:dev` menjalankan API (port 3001, internal 3002) sekaligus worker pemindai berkas. Tanpa worker, bukti unggahan tertahan di status `PENDING`. Pakai `pnpm start:dev:api` bila hanya butuh API.
+   ClamAV lokal dari container (`podman run -d --name st-clamav -p 127.0.0.1:13310:3310 docker.io/clamav/clamav:1.4`) butuh `CLAMAV_PORT=13310` dan sekitar satu menit untuk memuat signature.
 5. Di repo frontend isi `API_ORIGIN=http://127.0.0.1:3001` lalu `pnpm dev`. `APP_ORIGIN` backend harus sama persis dengan origin browser.
 
 Tautan verifikasi email dan kode OTP mock ditulis sebagai JSON per baris ke `AUTH_MOCK_MAIL_FILE` dan `AUTH_MOCK_PHONE_FILE`.
