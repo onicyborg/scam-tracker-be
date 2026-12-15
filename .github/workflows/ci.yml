@@ -44,39 +44,12 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm build
       - run: pnpm test
-      - name: Verify public checker with PostgreSQL and Redis
+      - name: Verify the v3 API end to end with PostgreSQL and Redis
         env:
-          DATABASE_URL: postgresql://scamtracker:local-ci@localhost:${{ job.services.postgres.ports[5432] }}/auth_spike
-          CHECKER_TEST_DATABASE_URL: postgresql://scamtracker:local-ci@localhost:${{ job.services.postgres.ports[5432] }}/auth_spike
-          CHECKER_TEST_REDIS_URL: redis://localhost:${{ job.services.redis.ports[6379] }}
-        run: pnpm test:checker
-      - name: Validate Better Auth integration
-        env:
-          VAULT_MIGRATION_DATABASE_URL: postgresql://scamtracker:local-ci@localhost:${{ job.services.postgres.ports[5432] }}/auth_spike
-          AUTH_SPIKE_REDIS_URL: redis://localhost:${{ job.services.redis.ports[6379] }}
-          AUTH_SPIKE_DATABASE_URL: postgresql://scamtracker:local-ci@localhost:${{ job.services.postgres.ports[5432] }}/auth_spike
-        run: pnpm test:auth-spike
-      - name: Verify report workflows with PostgreSQL
-        env:
-          REPORT_TEST_DATABASE_URL: postgresql://scamtracker:local-ci@localhost:${{ job.services.postgres.ports[5432] }}/auth_spike
-        run: node --test test/reports/*.test.mjs
-      - name: Verify moderation, disputes, and retention
-        env:
-          REPORT_TEST_DATABASE_URL: postgresql://scamtracker:local-ci@localhost:${{ job.services.postgres.ports[5432] }}/auth_spike
-          CHECKER_TEST_REDIS_URL: redis://localhost:${{ job.services.redis.ports[6379] }}
-        run: node --test test/operations/*.test.mjs
-      - name: Verify private cases, versions and Socket.IO
-        env:
-          CASE_TEST_DATABASE_URL: postgresql://scamtracker:local-ci@localhost:${{ job.services.postgres.ports[5432] }}/auth_spike
-        run: node --test test/cases/*.test.mjs
-      - name: Verify forum, public map and export ACL
-        env:
-          PHASE07_TEST_DATABASE_URL: postgresql://scamtracker:local-ci@localhost:${{ job.services.postgres.ports[5432] }}/auth_spike
-        run: node --test test/phase07/*.test.mjs
+          TEST_DATABASE_URL: postgresql://scamtracker:local-ci@localhost:${{ job.services.postgres.ports[5432] }}/auth_spike
+          TEST_REDIS_URL: redis://localhost:${{ job.services.redis.ports[6379] }}/9
+        run: pnpm test:integration
       - uses: actions/upload-artifact@v4
         with:
-          name: foundation-contracts-v1
-          path: |
-            contracts/*.json
-            contracts/*.ts
-            artifacts/openapi.json
+          name: api-contract-v3
+          path: artifacts/openapi.json

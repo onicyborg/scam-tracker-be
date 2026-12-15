@@ -1,54 +1,157 @@
-import { boolean, check, index, pgEnum, pgTable, smallint, timestamp, uniqueIndex, uuid, varchar } from "drizzle-orm/pg-core";
-import { sql } from "drizzle-orm";
+import { sql } from 'drizzle-orm';
+import { bigint, check, date, index, jsonb, pgTable, text, timestamp, uniqueIndex, uuid, integer } from 'drizzle-orm/pg-core';
 import { v7 } from 'uuid';
-import { reports } from './reports/schema';
 
-export const smokeRuns = pgTable('foundation_smoke_runs', {
-  id: uuid().primaryKey().$defaultFn(v7),
-});
+const time = (name: string) => timestamp(name, { withTimezone: true });
+const id = () => uuid().primaryKey().$defaultFn(v7);
 
-export const smokeResults = pgTable('foundation_smoke_results', {
-  id: uuid().primaryKey().$defaultFn(v7),
-  runId: uuid('run_id').notNull().references(() => smokeRuns.id),
-});
-
-export const checkerIdentifierType = pgEnum('checker_identifier_type', ['BANK', 'WALLET', 'QRIS']);
-export const checkerPublicationState = pgEnum('checker_publication_state', ['DRAFT', 'PENDING', 'APPROVED', 'RESTRICTED', 'WITHDRAWN']);
-export const checkerAssessment = pgEnum('checker_assessment', ['REPORTED', 'CORROBORATED', 'OFFICIAL_CONFIRMATION']);
-
-export const checkerIdentifiers = pgTable('checker_identifiers', {
-  id: uuid().primaryKey().$defaultFn(v7),
-  type: checkerIdentifierType().notNull(),
-  namespace: varchar({ length: 64 }).notNull(),
-  digest: varchar({ length: 64 }).notNull(),
-  keyVersion: smallint('key_version').notNull().default(1),
-  conflicted: boolean().notNull().default(false),
-}, table => [uniqueIndex('checker_identifier_exact_idx').on(table.type, table.namespace, table.keyVersion, table.digest)]);
-
-export const checkerPublications = pgTable('checker_publications', {
-  id: uuid().primaryKey().$defaultFn(v7),
-  identifierId: uuid('identifier_id').notNull().references(() => checkerIdentifiers.id),
-  reportId: uuid('report_id').references(() => reports.id),
-  publicId: uuid('public_id').defaultRandom().notNull().unique(),
-  sourceGroup: varchar('source_group', { length: 100 }),
-  sourceProof: varchar('source_proof', { length: 64 }),
-  approvalReviewId: uuid('approval_review_id'),
-  state: checkerPublicationState().notNull().default('DRAFT'),
-  assessment: checkerAssessment().notNull().default('REPORTED'),
-  summary: varchar({ length: 1000 }),
-  reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
-  disputed: boolean().notNull().default(false),
-}, table => [
-  index('checker_publication_report').on(table.reportId),
-  index('checker_approved_publication_idx').on(table.identifierId, table.reviewedAt).where(sql`${table.state} = 'APPROVED'`),
-  check('checker_approved_publication_content', sql`${table.state} <> 'APPROVED' OR (${table.summary} IS NOT NULL AND length(trim(${table.summary})) > 0 AND ${table.reviewedAt} IS NOT NULL)`),
+export const reports = pgTable('reports', {
+  id: id(),
+  code: text().notNull().unique(),
+  authorId: uuid('author_id').notNull(),
+  title: text().notNull(),
+  category: text().notNull(),
+  story: text().notNull(),
+  incidentDate: date('incident_date'),
+  lossAmount: bigint('loss_amount', { mode: 'number' }),
+  districtCode: text('district_code'),
+  status: text().$type<'PUBLISHED' | 'HIDDEN' | 'WITHDRAWN'>().notNull().default('PUBLISHED'),
+  agreementVersion: text('agreement_version').notNull(),
+  agreedAt: time('agreed_at').notNull(),
+  idempotencyKey: uuid('idempotency_key').notNull(),
+  hiddenReason: text('hidden_reason'),
+  createdAt: time('created_at').notNull().defaultNow(),
+  updatedAt: time('updated_at').notNull().defaultNow(),
+}, t => [
+  index('reports_status_id').on(t.status, t.id),
+  index('reports_author').on(t.authorId, t.id),
+  uniqueIndex('reports_author_idempotency').on(t.authorId, t.idempotencyKey),
+  check('reports_status', sql`${t.status} in ('PUBLISHED','HIDDEN','WITHDRAWN')`),
+  check('reports_loss', sql`${t.lossAmount} is null or ${t.lossAmount} >= 0`),
 ]);
 
-export * from './reports/schema';
-export * from './operations/schema';
+export const intelItems = pgTable('intel_items', {
+  id: id(),
+  reportId: uuid('report_id').notNull().references(() => reports.id, { onDelete: 'cascade' }),
+  parentId: uuid('parent_id'),
+  kind: text().notNull(),
+  label: text().notNull(),
+  provider: text(),
+  identifier: text(),
+  districtCode: text('district_code'),
+  relation: text(),
+  note: text(),
+  status: text().$type<'PROPOSED' | 'APPROVED' | 'REJECTED'>().notNull(),
+  authorId: uuid('author_id').notNull(),
+  sourceMessageId: uuid('source_message_id'),
+  attachmentId: uuid('attachment_id'),
+  decidedBy: uuid('decided_by'),
+  decidedAt: time('decided_at'),
+  decisionNote: text('decision_note'),
+  hiddenAt: time('hidden_at'),
+  hiddenReason: text('hidden_reason'),
+  createdAt: time('created_at').notNull().defaultNow(),
+}, t => [
+  index('intel_report').on(t.reportId, t.id),
+  index('intel_lookup').on(t.kind, t.provider, t.identifier).where(sql`${t.identifier} is not null`),
+  index('intel_district').on(t.districtCode).where(sql`${t.districtCode} is not null`),
+  check('intel_status', sql`${t.status} in ('PROPOSED','APPROVED','REJECTED')`),
+  check('intel_root', sql`(${t.kind} = 'REPORT') = (${t.parentId} is null)`),
+]);
 
-export * from './cases/schema';
+export const messages = pgTable('messages', {
+  id: id(),
+  reportId: uuid('report_id').notNull().references(() => reports.id, { onDelete: 'cascade' }),
+  authorId: uuid('author_id').notNull(),
+  body: text().notNull(),
+  replyToId: uuid('reply_to_id'),
+  attachmentId: uuid('attachment_id'),
+  clientKey: uuid('client_key').notNull(),
+  hiddenAt: time('hidden_at'),
+  hiddenReason: text('hidden_reason'),
+  createdAt: time('created_at').notNull().defaultNow(),
+}, t => [
+  index('messages_report').on(t.reportId, t.id),
+  uniqueIndex('messages_client_key').on(t.authorId, t.clientKey),
+]);
 
-export * from './community/schema';
-export * from './maps/schema';
-export * from './exports/schema';
+export const attachments = pgTable('attachments', {
+  id: id(),
+  ownerId: uuid('owner_id').notNull(),
+  purpose: text().$type<'EVIDENCE' | 'CHAT' | 'INTEL'>().notNull(),
+  reportId: uuid('report_id'),
+  storageKey: text('storage_key').notNull(),
+  mime: text().notNull(),
+  name: text().notNull(),
+  size: integer().notNull(),
+  sha256: text(),
+  scanStatus: text('scan_status').$type<'PENDING' | 'CLEAN' | 'REJECTED'>().notNull().default('PENDING'),
+  scanNote: text('scan_note'),
+  attempts: integer().notNull().default(0),
+  createdAt: time('created_at').notNull().defaultNow(),
+  scannedAt: time('scanned_at'),
+}, t => [
+  index('attachments_pending').on(t.createdAt).where(sql`${t.scanStatus} = 'PENDING'`),
+  index('attachments_report').on(t.reportId),
+  check('attachments_purpose', sql`${t.purpose} in ('EVIDENCE','CHAT','INTEL')`),
+]);
+
+export const flags = pgTable('flags', {
+  id: id(),
+  kind: text().$type<'ABUSE' | 'DISPUTE'>().notNull(),
+  targetType: text('target_type').$type<'REPORT' | 'MESSAGE' | 'INTEL'>().notNull(),
+  targetId: uuid('target_id').notNull(),
+  reportId: uuid('report_id').notNull().references(() => reports.id, { onDelete: 'cascade' }),
+  reporterId: uuid('reporter_id').notNull(),
+  reason: text().notNull(),
+  status: text().$type<'OPEN' | 'RESOLVED' | 'DISMISSED'>().notNull().default('OPEN'),
+  resolution: text(),
+  resolvedBy: uuid('resolved_by'),
+  resolvedAt: time('resolved_at'),
+  createdAt: time('created_at').notNull().defaultNow(),
+}, t => [
+  index('flags_status').on(t.status, t.id),
+  uniqueIndex('flags_open_once').on(t.reporterId, t.targetType, t.targetId).where(sql`${t.status} = 'OPEN'`),
+]);
+
+export const notifications = pgTable('notifications', {
+  id: id(),
+  userId: uuid('user_id').notNull(),
+  type: text().notNull(),
+  reportCode: text('report_code'),
+  title: text().notNull(),
+  body: text().notNull(),
+  readAt: time('read_at'),
+  createdAt: time('created_at').notNull().defaultNow(),
+}, t => [index('notifications_user').on(t.userId, t.id)]);
+
+export const exportsTable = pgTable('exports', {
+  id: id(),
+  reportId: uuid('report_id').notNull().references(() => reports.id, { onDelete: 'cascade' }),
+  requesterId: uuid('requester_id').notNull(),
+  status: text().$type<'PENDING' | 'READY' | 'FAILED'>().notNull().default('PENDING'),
+  storageKey: text('storage_key'),
+  attempts: integer().notNull().default(0),
+  createdAt: time('created_at').notNull().defaultNow(),
+  finishedAt: time('finished_at'),
+  expiresAt: time('expires_at'),
+}, t => [index('exports_pending').on(t.createdAt).where(sql`${t.status} = 'PENDING'`)]);
+
+export const suspensions = pgTable('suspensions', {
+  userId: uuid('user_id').primaryKey(),
+  reason: text().notNull(),
+  until: time('until'),
+  actorId: uuid('actor_id').notNull(),
+  createdAt: time('created_at').notNull().defaultNow(),
+});
+
+export const auditEvents = pgTable('audit_events', {
+  id: id(),
+  actorId: uuid('actor_id').notNull(),
+  action: text().notNull(),
+  targetType: text('target_type').notNull(),
+  targetId: text('target_id').notNull(),
+  reason: text(),
+  meta: jsonb().$type<Record<string, unknown>>().notNull().default({}),
+  createdAt: time('created_at').notNull().defaultNow(),
+}, t => [index('audit_target').on(t.targetType, t.targetId)]);

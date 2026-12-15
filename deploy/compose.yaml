@@ -1,6 +1,25 @@
+# Local stack for manual QA with synthetic data only.
+x-api-env: &api-env
+  NODE_ENV: development
+  APP_ORIGIN: http://localhost:18080
+  DATABASE_URL: postgresql://scamtracker:local-only@postgres:5432/scamtracker
+  VAULT_DATABASE_URL: postgresql://scamtracker:local-only@postgres:5432/scamtracker
+  MIGRATION_DATABASE_URL: postgresql://scamtracker:local-only@postgres:5432/scamtracker
+  REDIS_URL: redis://redis:6379
+  AUTH_SECRET: local-only-auth-secret-0000000000000000
+  AUTH_EMAIL_ENCRYPTION_KEY: "1111111111111111111111111111111111111111111111111111111111111111"
+  AUTH_EMAIL_LOOKUP_KEY: "2222222222222222222222222222222222222222222222222222222222222222"
+  OTP_HMAC_SECRET: "3333333333333333333333333333333333333333333333333333333333333333"
+  EMAIL_PROVIDER: mock
+  AUTH_MOCK_MAIL_FILE: /data/mail.jsonl
+  OTP_PROVIDER: mock
+  AUTH_MOCK_PHONE_FILE: /data/phone.jsonl
+  STORAGE_DRIVER: local
+  LOCAL_STORAGE_DIR: /data/storage
+  CLAMAV_HOST: clamav
 services:
   postgres:
-    image: docker.io/postgis/postgis:18-3.6
+    image: docker.io/library/postgres:18
     environment:
       POSTGRES_DB: scamtracker
       POSTGRES_USER: scamtracker
@@ -14,20 +33,34 @@ services:
     image: docker.io/library/redis:7.4-alpine
   clamav:
     image: docker.io/clamav/clamav:1.4
-  api:
+  migrate:
     build: ..
+    command: ["node", "dist/src/migrate.js"]
+    environment: *api-env
     depends_on:
       postgres:
         condition: service_healthy
+  api:
+    build: ..
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_started
-    environment:
-      DATABASE_URL: postgresql://scamtracker:local-only@postgres:5432/scamtracker
-      REDIS_URL: redis://redis:6379
-      EMAIL_PROVIDER: mock
-      OTP_PROVIDER: mock
+    environment: *api-env
+    volumes: [data:/data]
     ports:
       - "127.0.0.1:18081:3001"
+  worker:
+    build: ..
+    command: ["node", "dist/src/worker/main.js"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      clamav:
+        condition: service_started
+    environment: *api-env
+    volumes: [data:/data]
   web:
     build: ../../scam-tracker-fe
     depends_on:
@@ -36,9 +69,5 @@ services:
       API_ORIGIN: http://api:3001
     ports:
       - "127.0.0.1:18080:3000"
-  worker:
-    build: ../../scam-tracker-worker
-    depends_on:
-      - redis
-    environment:
-      REDIS_URL: redis://redis:6379
+volumes:
+  data:

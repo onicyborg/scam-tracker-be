@@ -1,0 +1,337 @@
+import { randomInt } from 'node:crypto';
+import { and, asc, desc, eq, ilike, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { type Actor, need, unknownPersona } from '../core/actor';
+import { AppError, parse } from '../core/errors';
+import { attachments, intelItems, messages, reports } from '../schema';
+import { audit, notify, type Context, type Tx } from './context';
+import { AGREEMENT_VERSION, categories, district, intelKinds, mask, normalizeIdentifier, providerLabel } from './reference';
+
+const alphabet = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+const newCode = () => 'ST' + Array.from({ length: 6 }, () => alphabet[randomInt(alphabet.length)]).join('');
+export const codeSchema = z.string().regex(/^ST[2-9A-HJKMNP-Z]{6}$/, 'Kode laporan tidak valid.');
+
+const identifierKinds = ['BANK', 'WALLET', 'QRIS', 'PHONE', 'WEBSITE', 'SOCIAL'] as const;
+const target = z.object({
+  kind: z.enum(identifierKinds),
+  provider: z.string().max(40).nullish(),
+  value: z.string().trim().min(1, 'Wajib diisi.').max(1024),
+}).strict();
+
+export const createReportInput = z.object({
+  title: z.string().trim().min(8, 'Judul minimal 8 karakter.').max(120, 'Judul maksimal 120 karakter.'),
+  category: z.enum(categories.map(c => c.code) as [string, ...string[]], { message: 'Pilih kategori.' }),
+  story: z.string().trim().min(40, 'Ceritakan kronologi minimal 40 karakter.').max(5000, 'Kronologi maksimal 5000 karakter.'),
+  incidentDate: z.iso.date().nullish(),
+  lossAmount: z.number().int().min(0).max(1e13).nullish(),
+  districtCode: z.string().max(20).nullish(),
+  targets: z.array(target).min(1, 'Tambahkan minimal satu tujuan pembayaran atau kontak pelaku.').max(10),
+  attachmentIds: z.array(z.uuid()).min(1, 'Lampirkan minimal satu bukti.').max(10, 'Maksimal 10 bukti.'),
+  agreeTerms: z.literal(true, { message: 'Setujui syarat dan ketentuan.' }),
+  agreePrivacy: z.literal(true, { message: 'Setujui kebijakan privasi.' }),
+}).strict();
+
+export const intelInput = z.object({
+  parentId: z.uuid({ message: 'Pilih informasi yang terkait.' }),
+  kind: z.enum(intelKinds.map(k => k.code) as [string, ...string[]], { message: 'Pilih jenis informasi.' }),
+  provider: z.string().max(40).nullish(),
+  value: z.string().trim().max(1024).default(''),
+  districtCode: z.string().max(20).nullish(),
+  relation: z.string().trim().min(3, 'Jelaskan hubungannya minimal 3 karakter.').max(160),
+  note: z.string().trim().max(1000).nullish(),
+  sourceMessageId: z.uuid().nullish(),
+  attachmentId: z.uuid().nullish(),
+}).strict();
+
+type ReportRow = typeof reports.$inferSelect;
+type ItemRow = typeof intelItems.$inferSelect;
+const categoryLabel = (code: string) => categories.find(c => c.code === code)?.label ?? code;
+
+export function createReportService(ctx: Context) {
+  const { db } = ctx;
+
+  async function findReport(code: string, tx: Tx | typeof db = db, lock = false) {
+    const query = tx.select().from(reports).where(eq(reports.code, parse(codeSchema, code))).limit(1);
+    const [row] = lock ? await query.for('update') : await query;
+    return row;
+  }
+
+  async function visibleReport(code: string, actor: Actor | null) {
+    const report = await findReport(code);
+    if (!report) throw new AppError(404, 'REPORT_NOT_FOUND');
+    if (report.status === 'PUBLISHED') return report;
+    if (actor && (actor.staffRole || actor.id === report.authorId)) return report;
+    throw new AppError(report.status === 'HIDDEN' ? 410 : 404, report.status === 'HIDDEN' ? 'REPORT_HIDDEN' : 'REPORT_NOT_FOUND');
+  }
+
+  function itemView(item: ItemRow, persona: Map<string, import('../core/actor').Persona>, reveal: boolean) {
+    const place = district(item.districtCode);
+    return {
+      id: item.id, parentId: item.parentId, kind: item.kind, label: item.kind === 'REPORT' ? item.label : reveal ? item.label : mask(item.kind, item.identifier, item.label),
+      provider: item.provider, providerLabel: providerLabel(item.kind, item.provider),
+      district: place && { code: place.code, name: place.name, province: place.province },
+      relation: item.relation, note: item.note, status: item.status,
+      author: persona.get(item.authorId) ?? unknownPersona,
+      createdAt: item.createdAt.toISOString(), decidedAt: item.decidedAt?.toISOString() ?? null, decisionNote: item.decisionNote,
+      sourceMessageId: item.sourceMessageId, attachmentId: item.attachmentId,
+      hidden: !!item.hiddenAt, hiddenReason: item.hiddenAt ? item.hiddenReason : null,
+    };
+  }
+
+  async function summaries(rows: ReportRow[]) {
+    if (!rows.length) return [];
+    const ids = rows.map(r => r.id);
+    const [personas, counts, targets] = await Promise.all([
+      ctx.actors.personas(rows.map(r => r.authorId)),
+      db.select({ reportId: intelItems.reportId, items: sql<number>`count(*)::int`,
+        proposals: sql<number>`count(*) filter (where ${intelItems.status} = 'PROPOSED')::int` })
+        .from(intelItems).where(and(inArray(intelItems.reportId, ids), isNull(intelItems.hiddenAt))).groupBy(intelItems.reportId),
+      db.select().from(intelItems).where(and(inArray(intelItems.reportId, ids), isNull(intelItems.hiddenAt),
+        inArray(intelItems.kind, [...identifierKinds]), eq(intelItems.status, 'APPROVED'))).orderBy(asc(intelItems.createdAt)),
+    ]);
+    const messageCounts = await db.select({ reportId: messages.reportId, n: sql<number>`count(*)::int` }).from(messages)
+      .where(and(inArray(messages.reportId, ids), isNull(messages.hiddenAt))).groupBy(messages.reportId);
+    return rows.map(r => {
+      const place = district(r.districtCode);
+      const count = counts.find(c => c.reportId === r.id);
+      return {
+        code: r.code, title: r.title, category: r.category, categoryLabel: categoryLabel(r.category), status: r.status,
+        createdAt: r.createdAt.toISOString(), district: place && { code: place.code, name: place.name },
+        author: personas.get(r.authorId) ?? unknownPersona,
+        counts: { intel: count?.items ?? 0, proposals: count?.proposals ?? 0, messages: messageCounts.find(m => m.reportId === r.id)?.n ?? 0 },
+        targets: targets.filter(t => t.reportId === r.id).slice(0, 4).map(t => ({
+          kind: t.kind, providerLabel: providerLabel(t.kind, t.provider), display: mask(t.kind, t.identifier, t.label),
+        })),
+      };
+    });
+  }
+
+  async function insertItem(tx: Tx, values: typeof intelItems.$inferInsert) {
+    const [row] = await tx.insert(intelItems).values(values).returning();
+    return row;
+  }
+
+  return {
+    findReport, visibleReport, summaries,
+
+    async list(query: { cursor?: string; q?: string; category?: string; author?: string }) {
+      const filters = [eq(reports.status, 'PUBLISHED')];
+      if (query.cursor) filters.push(lt(reports.id, parse(z.uuid(), query.cursor)));
+      if (query.category) filters.push(eq(reports.category, query.category));
+      if (query.author) filters.push(eq(reports.authorId, query.author));
+      if (query.q?.trim()) {
+        const term = '%' + query.q.trim().slice(0, 80).replace(/[%_\\]/g, m => '\\' + m) + '%';
+        filters.push(or(ilike(reports.title, term), ilike(reports.story, term), eq(reports.code, query.q.trim().toUpperCase()))!);
+      }
+      const rows = await db.select().from(reports).where(and(...filters)).orderBy(desc(reports.id)).limit(21);
+      return { items: await summaries(rows.slice(0, 20)), nextCursor: rows.length > 20 ? rows[19].id : null };
+    },
+
+    async mine(actor: Actor) {
+      const rows = await db.select().from(reports).where(eq(reports.authorId, actor.id)).orderBy(desc(reports.id)).limit(100);
+      return { items: await summaries(rows) };
+    },
+
+    async detail(code: string, actor: Actor | null) {
+      const report = await visibleReport(code, actor);
+      const staff = !!actor?.staffRole;
+      const [items, evidence] = await Promise.all([
+        db.select().from(intelItems).where(and(eq(intelItems.reportId, report.id), staff ? undefined : isNull(intelItems.hiddenAt)))
+          .orderBy(asc(intelItems.createdAt)),
+        db.select({ id: attachments.id, name: attachments.name, mime: attachments.mime, size: attachments.size, sha256: attachments.sha256 })
+          .from(attachments).where(and(eq(attachments.reportId, report.id), eq(attachments.purpose, 'EVIDENCE'), eq(attachments.scanStatus, 'CLEAN')))
+          .orderBy(asc(attachments.createdAt)),
+      ]);
+      const personas = await ctx.actors.personas([report.authorId, ...items.map(i => i.authorId)]);
+      const [summary] = await summaries([report]);
+      const reveal = !!actor?.emailVerified;
+      const isAuthor = actor?.id === report.authorId;
+      return {
+        ...summary, story: report.story, incidentDate: report.incidentDate, lossAmount: report.lossAmount,
+        hiddenReason: report.status === 'HIDDEN' ? report.hiddenReason : null,
+        agreementVersion: report.agreementVersion, updatedAt: report.updatedAt.toISOString(),
+        evidence, intel: items.map(item => itemView(item, personas, reveal)),
+        viewer: actor ? {
+          signedIn: true, level: actor.level, isAuthor, staff,
+          canChat: actor.emailVerified && !actor.suspended && report.status === 'PUBLISHED',
+          canPropose: actor.level === 'VERIFIED' && !actor.suspended && report.status === 'PUBLISHED',
+          canDecide: (isAuthor && !actor.suspended) || staff,
+          canExport: actor.level === 'VERIFIED' || staff,
+        } : { signedIn: false, level: 'GUEST', isAuthor: false, staff: false, canChat: false, canPropose: false, canDecide: false, canExport: false },
+      };
+    },
+
+    async create(actorInput: Actor | null, body: unknown, key: string | undefined) {
+      const actor = need(actorInput, 'verified');
+      const idempotencyKey = parse(z.uuid({ message: 'Idempotency-Key wajib.' }), key);
+      const input = parse(createReportInput, body);
+      const [existing] = await db.select({ code: reports.code }).from(reports)
+        .where(and(eq(reports.authorId, actor.id), eq(reports.idempotencyKey, idempotencyKey)));
+      if (existing) return { code: existing.code, replayed: true };
+      if (input.districtCode && !district(input.districtCode)) throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { districtCode: 'Wilayah tidak dikenal.' } });
+      const normalized = input.targets.map((t, index) => {
+        try { return { kind: t.kind, ...normalizeIdentifier(t.kind, t.provider, t.value) }; }
+        catch (error) {
+          if (error instanceof AppError && error.details?.fieldErrors) {
+            const fields = error.details.fieldErrors as Record<string, string>;
+            throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: Object.fromEntries(Object.entries(fields).map(([k, v]) => ['targets.' + index + '.' + k, v])) });
+          }
+          throw error;
+        }
+      });
+      await ctx.limit('report', actor.id, 5, 86400);
+      const code = await db.transaction(async tx => {
+        const files = await tx.select().from(attachments).where(and(inArray(attachments.id, input.attachmentIds), eq(attachments.ownerId, actor.id),
+          eq(attachments.purpose, 'EVIDENCE'), isNull(attachments.reportId))).for('update');
+        if (files.length !== new Set(input.attachmentIds).size) throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { attachmentIds: 'Bukti tidak ditemukan atau sudah dipakai.' } });
+        if (files.some(f => f.scanStatus !== 'CLEAN')) throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { attachmentIds: 'Tunggu sampai semua bukti selesai diperiksa.' } });
+        let report: ReportRow | undefined;
+        for (let attempt = 0; !report && attempt < 5; attempt++) {
+          [report] = await tx.insert(reports).values({
+            code: newCode(), authorId: actor.id, title: input.title, category: input.category, story: input.story,
+            incidentDate: input.incidentDate ?? null, lossAmount: input.lossAmount ?? null, districtCode: input.districtCode ?? null,
+            agreementVersion: AGREEMENT_VERSION, agreedAt: new Date(), idempotencyKey,
+          }).onConflictDoNothing().returning();
+          if (!report) {
+            const [replay] = await tx.select({ code: reports.code }).from(reports).where(and(eq(reports.authorId, actor.id), eq(reports.idempotencyKey, idempotencyKey)));
+            if (replay) return replay.code;
+          }
+        }
+        if (!report) throw new AppError(503, 'REPORT_CODE_UNAVAILABLE');
+        const now = new Date();
+        const root = await insertItem(tx, { reportId: report.id, parentId: null, kind: 'REPORT', label: report.title, status: 'APPROVED', authorId: actor.id, decidedAt: now, decidedBy: actor.id });
+        const seen = new Set<string>();
+        for (const t of normalized) {
+          const unique = t.kind + ':' + t.provider + ':' + t.identifier;
+          if (seen.has(unique)) continue;
+          seen.add(unique);
+          await insertItem(tx, { reportId: report.id, parentId: root.id, kind: t.kind, label: t.label, provider: t.provider, identifier: t.identifier,
+            relation: 'Tujuan pembayaran atau kontak pelaku', status: 'APPROVED', authorId: actor.id, decidedAt: now, decidedBy: actor.id });
+        }
+        if (input.districtCode) {
+          await insertItem(tx, { reportId: report.id, parentId: root.id, kind: 'LOCATION', label: district(input.districtCode)!.name,
+            districtCode: input.districtCode, relation: 'Lokasi kejadian', status: 'APPROVED', authorId: actor.id, decidedAt: now, decidedBy: actor.id });
+        }
+        await tx.update(attachments).set({ reportId: report.id }).where(inArray(attachments.id, input.attachmentIds));
+        await audit(tx, actor.id, 'REPORT_PUBLISHED', 'REPORT', report.id, null, { agreementVersion: AGREEMENT_VERSION });
+        return report.code;
+      });
+      return { code, replayed: false };
+    },
+
+    async withdraw(actorInput: Actor | null, code: string, body: unknown) {
+      const actor = need(actorInput, 'member');
+      const { reason } = parse(z.object({ reason: z.string().trim().min(10, 'Alasan minimal 10 karakter.').max(1000) }).strict(), body);
+      await db.transaction(async tx => {
+        const report = await findReport(code, tx, true);
+        if (!report || report.authorId !== actor.id) throw new AppError(404, 'REPORT_NOT_FOUND');
+        if (report.status === 'WITHDRAWN') return;
+        await tx.update(reports).set({ status: 'WITHDRAWN', updatedAt: new Date() }).where(eq(reports.id, report.id));
+        await audit(tx, actor.id, 'REPORT_WITHDRAWN', 'REPORT', report.id, reason);
+      });
+      ctx.emit(code, 'report');
+      return { withdrawn: true };
+    },
+
+    async propose(actorInput: Actor | null, code: string, body: unknown) {
+      const actor = need(actorInput, 'verified');
+      const input = parse(intelInput, body);
+      const normalized = input.kind === 'LOCATION'
+        ? (() => { const place = district(input.districtCode); if (!place) throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { districtCode: 'Pilih kota/kabupaten.' } }); return { provider: null, identifier: null, label: place.name }; })()
+        : input.kind === 'EVIDENCE' && !input.value ? { provider: null, identifier: null, label: 'Bukti pendukung' }
+          : normalizeIdentifier(input.kind, input.provider, input.value);
+      if (input.kind === 'EVIDENCE' && !input.attachmentId) throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { attachmentId: 'Lampirkan berkas bukti.' } });
+      await ctx.limit('intel', actor.id, 30, 3600);
+      const item = await db.transaction(async tx => {
+        const report = await findReport(code, tx, true);
+        if (!report || report.status !== 'PUBLISHED') throw new AppError(404, 'REPORT_NOT_FOUND');
+        const [parent] = await tx.select().from(intelItems).where(and(eq(intelItems.id, input.parentId), eq(intelItems.reportId, report.id)));
+        if (!parent || parent.hiddenAt || parent.status === 'REJECTED') {
+          throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { parentId: 'Informasi induk tidak tersedia.' } });
+        }
+        const [{ total }] = await tx.select({ total: sql<number>`count(*)::int` }).from(intelItems).where(eq(intelItems.reportId, report.id));
+        if (total >= 300) throw new AppError(422, 'INTEL_LIMIT', { message: 'Canvas sudah mencapai batas 300 informasi.' });
+        if (normalized.identifier) {
+          const [duplicate] = await tx.select({ id: intelItems.id }).from(intelItems).where(and(eq(intelItems.reportId, report.id),
+            eq(intelItems.kind, input.kind), normalized.provider ? eq(intelItems.provider, normalized.provider) : isNull(intelItems.provider),
+            eq(intelItems.identifier, normalized.identifier), ne(intelItems.status, 'REJECTED'), isNull(intelItems.hiddenAt)));
+          if (duplicate) throw new AppError(409, 'INTEL_DUPLICATE', { itemId: duplicate.id });
+        }
+        if (input.sourceMessageId) {
+          const [source] = await tx.select({ id: messages.id }).from(messages).where(and(eq(messages.id, input.sourceMessageId), eq(messages.reportId, report.id), isNull(messages.hiddenAt)));
+          if (!source) throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { sourceMessageId: 'Pesan sumber tidak tersedia.' } });
+        }
+        if (input.attachmentId) {
+          const [file] = await tx.select().from(attachments).where(eq(attachments.id, input.attachmentId));
+          const fromSource = file && input.sourceMessageId && (await tx.select({ id: messages.id }).from(messages)
+            .where(and(eq(messages.id, input.sourceMessageId), eq(messages.attachmentId, file.id)))).length > 0;
+          if (!file || file.scanStatus !== 'CLEAN' || (file.ownerId !== actor.id && !fromSource)) {
+            throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { attachmentId: 'Lampiran tidak tersedia.' } });
+          }
+        }
+        const owner = actor.id === report.authorId || !!actor.staffRole;
+        const now = new Date();
+        const row = await insertItem(tx, {
+          reportId: report.id, parentId: parent.id, kind: input.kind, label: normalized.label, provider: normalized.provider,
+          identifier: normalized.identifier, districtCode: input.kind === 'LOCATION' ? input.districtCode : null,
+          relation: input.relation, note: input.note || null, status: owner ? 'APPROVED' : 'PROPOSED', authorId: actor.id,
+          sourceMessageId: input.sourceMessageId ?? null, attachmentId: input.attachmentId ?? null,
+          decidedAt: owner ? now : null, decidedBy: owner ? actor.id : null,
+        });
+        if (!owner) await notify(tx, report.authorId, 'INTEL_PROPOSED', 'Usulan informasi baru',
+          `${actor.alias} mengusulkan "${normalized.label.slice(0, 60)}" di laporan ${report.code}.`, report.code);
+        await audit(tx, actor.id, 'INTEL_ADDED', 'INTEL', row.id, null, { status: row.status });
+        return row;
+      });
+      ctx.emit(code, 'intel');
+      return { id: item.id, status: item.status };
+    },
+
+    async decide(actorInput: Actor | null, id: string, body: unknown) {
+      const actor = need(actorInput, actorInput?.staffRole ? 'staff' : 'member');
+      const input = parse(z.object({ decision: z.enum(['APPROVE', 'REJECT']), note: z.string().trim().max(500).nullish() }).strict(), body);
+      const itemId = parse(z.uuid(), id);
+      const code = await db.transaction(async tx => {
+        const [item] = await tx.select().from(intelItems).where(eq(intelItems.id, itemId)).for('update');
+        if (!item || item.kind === 'REPORT') throw new AppError(404, 'INTEL_NOT_FOUND');
+        const [report] = await tx.select().from(reports).where(eq(reports.id, item.reportId));
+        if (report.authorId !== actor.id && !actor.staffRole) throw new AppError(403, 'DECISION_FORBIDDEN');
+        if (input.decision === 'REJECT' && !input.note) throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { note: 'Beri alasan penolakan.' } });
+        const status = input.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED';
+        if (item.status === status) return report.code;
+        if (status === 'REJECTED') {
+          const [child] = await tx.select({ id: intelItems.id }).from(intelItems).where(and(eq(intelItems.parentId, item.id), ne(intelItems.status, 'REJECTED')));
+          if (child) throw new AppError(409, 'INTEL_HAS_CHILDREN', { message: 'Tolak dulu informasi turunan dari informasi ini.' });
+        }
+        await tx.update(intelItems).set({ status, decidedAt: new Date(), decidedBy: actor.id, decisionNote: input.note || null }).where(eq(intelItems.id, item.id));
+        if (item.authorId !== actor.id) {
+          await notify(tx, item.authorId, status === 'APPROVED' ? 'INTEL_APPROVED' : 'INTEL_REJECTED',
+            status === 'APPROVED' ? 'Usulan kamu disetujui' : 'Usulan kamu ditolak',
+            `"${item.label.slice(0, 60)}" di laporan ${report.code}${input.note ? ': ' + input.note : '.'}`, report.code);
+        }
+        await audit(tx, actor.id, 'INTEL_' + status, 'INTEL', item.id, input.note);
+        return report.code;
+      });
+      ctx.emit(code, 'intel');
+      return { status: input.decision === 'APPROVE' ? 'APPROVED' : 'REJECTED' };
+    },
+
+    async retract(actorInput: Actor | null, id: string) {
+      const actor = need(actorInput, 'member');
+      const itemId = parse(z.uuid(), id);
+      const code = await db.transaction(async tx => {
+        const [item] = await tx.select().from(intelItems).where(eq(intelItems.id, itemId)).for('update');
+        if (!item || item.authorId !== actor.id || item.kind === 'REPORT') throw new AppError(404, 'INTEL_NOT_FOUND');
+        if (item.status !== 'PROPOSED') throw new AppError(409, 'INTEL_ALREADY_DECIDED');
+        const [child] = await tx.select({ id: intelItems.id }).from(intelItems).where(eq(intelItems.parentId, item.id));
+        if (child) throw new AppError(409, 'INTEL_HAS_CHILDREN', { message: 'Informasi ini sudah punya turunan.' });
+        await tx.delete(intelItems).where(eq(intelItems.id, item.id));
+        const [report] = await tx.select({ code: reports.code }).from(reports).where(eq(reports.id, item.reportId));
+        return report.code;
+      });
+      ctx.emit(code, 'intel');
+      return { removed: true };
+    },
+  };
+}
+export type ReportService = ReturnType<typeof createReportService>;

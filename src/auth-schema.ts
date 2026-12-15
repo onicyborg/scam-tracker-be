@@ -16,6 +16,8 @@ export const user = spike.table('users', {
   emailVerifiedAt: time('email_verified_at'),
   twoFactorEnabled: boolean('two_factor_enabled').notNull().default(false),
   image: text(),
+  avatarSeed: text('avatar_seed').notNull().default(sql`substr(md5(random()::text), 1, 12)`),
+  avatarColor: text('avatar_color').notNull().default('teal'),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });
@@ -126,4 +128,11 @@ export const emailNotices = spike.table('email_change_notices', {
   ciphertext: text().notNull(),
   nextAttempt: time('next_attempt').notNull().defaultNow(),
   attempts: integer().notNull().default(0),
+});
+
+export const profiles = spike.table('profiles', {
+  userId: uuid('user_id').primaryKey().references(() => user.id, { onDelete: 'cascade' }),
+  ciphertext: text().notNull(),
+  completedAt: time('completed_at').notNull(),
+  updatedAt: updatedAt(),
 });
