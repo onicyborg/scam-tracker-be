@@ -30,7 +30,10 @@ export async function boot() {
     REDIS_URL: process.env.TEST_REDIS_URL ?? 'redis://127.0.0.1:6379/9', EMAIL_PROVIDER: 'mock', AUTH_MOCK_MAIL_FILE: join(dir, 'mail.jsonl'),
     OTP_PROVIDER: 'mock', AUTH_MOCK_PHONE_FILE: join(dir, 'phone.jsonl'), STORAGE_DRIVER: 'local', LOCAL_STORAGE_DIR: join(dir, 'storage'),
   };
-  const wiring = createServices(env, { storage: localStorage(join(dir, 'storage')), sendEmail: async message => { mail.push(message); } });
+  const wiring = createServices(env, { storage: localStorage(join(dir, 'storage')), sendEmail: async message => { mail.push(message); },
+    // Site previews never leave the test machine.
+    fetchPreview: async url => ({ url, finalUrl: url, reachable: true, status: 200, secure: true, certificateValid: true,
+      title: 'Toko Palsu Sintetis', description: 'Diskon besar hari ini', siteName: null, checkedAt: new Date().toISOString() }) });
   if (wiring.redis.status !== 'ready') await once(wiring.redis, 'ready');
   await wiring.redis.flushdb();
   const quiet = { info() {}, error() {} };

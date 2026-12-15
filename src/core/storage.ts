@@ -1,11 +1,13 @@
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 
 export interface Storage {
   put(key: string, bytes: Buffer, mime: string): Promise<void>;
   get(key: string): Promise<Buffer>;
+  /** Reads bytes start..end (inclusive), used to stream video seeks without downloading the whole object. */
+  range(key: string, start: number, end: number): Promise<Buffer>;
   remove(key: string): Promise<void>;
 }
 
@@ -31,6 +33,14 @@ export function localStorage(root: string): Storage {
       await writeFile(path(key), bytes, { mode: 0o600 });
     },
     get: key => readFile(path(key)),
+    async range(key, start, end) {
+      const handle = await open(path(key), 'r');
+      try {
+        const buffer = Buffer.alloc(end - start + 1);
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
+        return buffer.subarray(0, bytesRead);
+      } finally { await handle.close(); }
+    },
     async remove(key) { await rm(path(key), { force: true }); },
   };
 }
@@ -49,6 +59,11 @@ export function r2Storage(env: NodeJS.ProcessEnv): Storage {
     },
     async get(name) {
       const object = await client.send(new GetObjectCommand({ Bucket: config.R2_BUCKET, Key: key(name) }), { abortSignal: AbortSignal.timeout(20000) });
+      return Buffer.from(await object.Body!.transformToByteArray());
+    },
+    async range(name, start, end) {
+      const object = await client.send(new GetObjectCommand({ Bucket: config.R2_BUCKET, Key: key(name), Range: `bytes=${start}-${end}` }),
+        { abortSignal: AbortSignal.timeout(20000) });
       return Buffer.from(await object.Body!.transformToByteArray());
     },
     async remove(name) {

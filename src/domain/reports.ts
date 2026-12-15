@@ -5,18 +5,36 @@ import { type Actor, need, unknownPersona } from '../core/actor';
 import { AppError, parse } from '../core/errors';
 import { attachments, intelItems, messages, reports } from '../schema';
 import { audit, notify, type Context, type Tx } from './context';
-import { AGREEMENT_VERSION, categories, district, intelKinds, mask, normalizeIdentifier, providerLabel } from './reference';
+import { AGREEMENT_VERSION, categories, district, intelKinds, mask, maskName, normalizeIdentifier, providerLabel, type Normalized } from './reference';
 
 const alphabet = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 const newCode = () => 'ST' + Array.from({ length: 6 }, () => alphabet[randomInt(alphabet.length)]).join('');
 export const codeSchema = z.string().regex(/^ST[2-9A-HJKMNP-Z]{6}$/, 'Kode laporan tidak valid.');
 
 const identifierKinds = ['BANK', 'WALLET', 'QRIS', 'PHONE', 'WEBSITE', 'SOCIAL'] as const;
+/** Kinds whose identifier is masked for viewers without a verified email; their images and recipient names follow the same rule. */
+const maskedKinds = new Set(['BANK', 'WALLET', 'QRIS', 'PHONE']);
+const ownerName = z.string().trim().max(80, 'Nama maksimal 80 karakter.').nullish();
+/** An approximate point inside Indonesia, stored rounded to 3 decimals (about 100 m). */
+const point = z.object({
+  lat: z.number().min(-12, 'Titik harus berada di Indonesia.').max(7, 'Titik harus berada di Indonesia.'),
+  lng: z.number().min(94, 'Titik harus berada di Indonesia.').max(142, 'Titik harus berada di Indonesia.'),
+}).strict().nullish();
+const round = (value: number) => Math.round(value * 1000) / 1000;
 const target = z.object({
   kind: z.enum(identifierKinds),
   provider: z.string().max(40).nullish(),
   value: z.string().trim().min(1, 'Wajib diisi.').max(1024),
+  ownerName,
+  attachmentId: z.uuid().nullish(),
 }).strict();
+
+/** Recipient name is typed by the reporter for bank and e-wallet; a QRIS carries its merchant name and city itself. */
+function extras(kind: string, normalized: Normalized, name: string | null | undefined) {
+  if (kind === 'QRIS') return normalized.details ?? null;
+  if ((kind === 'BANK' || kind === 'WALLET') && name) return { ownerName: name };
+  return null;
+}
 
 export const createReportInput = z.object({
   title: z.string().trim().min(8, 'Judul minimal 8 karakter.').max(120, 'Judul maksimal 120 karakter.'),
@@ -25,6 +43,7 @@ export const createReportInput = z.object({
   incidentDate: z.iso.date().nullish(),
   lossAmount: z.number().int().min(0).max(1e13).nullish(),
   districtCode: z.string().max(20).nullish(),
+  point,
   targets: z.array(target).min(1, 'Tambahkan minimal satu tujuan pembayaran atau kontak pelaku.').max(10),
   attachmentIds: z.array(z.uuid()).min(1, 'Lampirkan minimal satu bukti.').max(10, 'Maksimal 10 bukti.'),
   agreeTerms: z.literal(true, { message: 'Setujui syarat dan ketentuan.' }),
@@ -37,6 +56,8 @@ export const intelInput = z.object({
   provider: z.string().max(40).nullish(),
   value: z.string().trim().max(1024).default(''),
   districtCode: z.string().max(20).nullish(),
+  point,
+  ownerName,
   relation: z.string().trim().min(3, 'Jelaskan hubungannya minimal 3 karakter.').max(160),
   note: z.string().trim().max(1000).nullish(),
   sourceMessageId: z.uuid().nullish(),
@@ -64,8 +85,13 @@ export function createReportService(ctx: Context) {
     throw new AppError(report.status === 'HIDDEN' ? 410 : 404, report.status === 'HIDDEN' ? 'REPORT_HIDDEN' : 'REPORT_NOT_FOUND');
   }
 
-  function itemView(item: ItemRow, persona: Map<string, import('../core/actor').Persona>, reveal: boolean) {
+  type FileMeta = { id: string; name: string; mime: string; size: number };
+  type Seen = { reports: number; loss: number };
+  function itemView(item: ItemRow, persona: Map<string, import('../core/actor').Persona>, reveal: boolean,
+    files = new Map<string, FileMeta>(), seen = new Map<string, Seen>()) {
     const place = district(item.districtCode);
+    const hide = !reveal && maskedKinds.has(item.kind);
+    const details = item.details && { ...item.details, ownerName: item.details.ownerName && (hide ? maskName(item.details.ownerName) : item.details.ownerName) };
     return {
       id: item.id, parentId: item.parentId, kind: item.kind, label: item.kind === 'REPORT' ? item.label : reveal ? item.label : mask(item.kind, item.identifier, item.label),
       provider: item.provider, providerLabel: providerLabel(item.kind, item.provider),
@@ -73,7 +99,11 @@ export function createReportService(ctx: Context) {
       relation: item.relation, note: item.note, status: item.status,
       author: persona.get(item.authorId) ?? unknownPersona,
       createdAt: item.createdAt.toISOString(), decidedAt: item.decidedAt?.toISOString() ?? null, decisionNote: item.decisionNote,
-      sourceMessageId: item.sourceMessageId, attachmentId: item.attachmentId,
+      sourceMessageId: item.sourceMessageId, attachmentId: hide ? null : item.attachmentId,
+      attachment: (!hide && item.attachmentId && files.get(item.attachmentId)) || null,
+      point: item.lat !== null && item.lng !== null ? { lat: item.lat, lng: item.lng } : null,
+      details: details || null,
+      seenIn: item.identifier ? seen.get(item.kind + ':' + (item.provider ?? '') + ':' + item.identifier) ?? { reports: 0, loss: 0 } : null,
       hidden: !!item.hiddenAt, hiddenReason: item.hiddenAt ? item.hiddenReason : null,
     };
   }
@@ -142,15 +172,32 @@ export function createReportService(ctx: Context) {
           .from(attachments).where(and(eq(attachments.reportId, report.id), eq(attachments.purpose, 'EVIDENCE'), eq(attachments.scanStatus, 'CLEAN')))
           .orderBy(asc(attachments.createdAt)),
       ]);
-      const personas = await ctx.actors.personas([report.authorId, ...items.map(i => i.authorId)]);
-      const [summary] = await summaries([report]);
+      const fileIds = items.flatMap(i => i.attachmentId ? [i.attachmentId] : []);
+      const identifiers = [...new Set(items.flatMap(i => i.identifier ? [i.identifier] : []))];
+      const [personas, [summary], files, others] = await Promise.all([
+        ctx.actors.personas([report.authorId, ...items.map(i => i.authorId)]),
+        summaries([report]),
+        fileIds.length ? db.select({ id: attachments.id, name: attachments.name, mime: attachments.mime, size: attachments.size }).from(attachments)
+          .where(and(inArray(attachments.id, fileIds), eq(attachments.scanStatus, 'CLEAN'))) : [],
+        // The same identifier in other published reports: how often it was reported and the loss those reports declared.
+        identifiers.length ? db.selectDistinct({ kind: intelItems.kind, provider: intelItems.provider, identifier: intelItems.identifier, reportId: intelItems.reportId, loss: reports.lossAmount })
+          .from(intelItems).innerJoin(reports, eq(reports.id, intelItems.reportId))
+          .where(and(inArray(intelItems.identifier, identifiers), ne(intelItems.reportId, report.id), eq(intelItems.status, 'APPROVED'),
+            isNull(intelItems.hiddenAt), eq(reports.status, 'PUBLISHED'))).limit(5000) : [],
+      ]);
+      const seen = new Map<string, Seen>();
+      for (const row of others) {
+        const key = row.kind + ':' + (row.provider ?? '') + ':' + row.identifier;
+        const entry = seen.get(key) ?? { reports: 0, loss: 0 };
+        seen.set(key, { reports: entry.reports + 1, loss: entry.loss + (row.loss ?? 0) });
+      }
       const reveal = !!actor?.emailVerified;
       const isAuthor = actor?.id === report.authorId;
       return {
         ...summary, id: report.id, story: report.story, incidentDate: report.incidentDate, lossAmount: report.lossAmount,
         hiddenReason: report.status === 'HIDDEN' ? report.hiddenReason : null,
         agreementVersion: report.agreementVersion, updatedAt: report.updatedAt.toISOString(),
-        evidence, intel: items.map(item => itemView(item, personas, reveal)),
+        evidence, intel: items.map(item => itemView(item, personas, reveal, new Map(files.map(f => [f.id, f])), seen)),
         viewer: actor ? {
           signedIn: true, level: actor.level, isAuthor, staff,
           canChat: actor.emailVerified && !actor.suspended && report.status === 'PUBLISHED',
@@ -169,8 +216,9 @@ export function createReportService(ctx: Context) {
         .where(and(eq(reports.authorId, actor.id), eq(reports.idempotencyKey, idempotencyKey)));
       if (existing) return { code: existing.code, replayed: true };
       if (input.districtCode && !district(input.districtCode)) throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { districtCode: 'Wilayah tidak dikenal.' } });
+      if (input.point && !input.districtCode) throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { districtCode: 'Pilih kota/kabupaten untuk titik ini.' } });
       const normalized = input.targets.map((t, index) => {
-        try { return { kind: t.kind, ...normalizeIdentifier(t.kind, t.provider, t.value) }; }
+        try { const n = normalizeIdentifier(t.kind, t.provider, t.value); return { kind: t.kind, ...n, details: extras(t.kind, n, t.ownerName), attachmentId: t.attachmentId ?? null }; }
         catch (error) {
           if (error instanceof AppError && error.details?.fieldErrors) {
             const fields = error.details.fieldErrors as Record<string, string>;
@@ -185,6 +233,13 @@ export function createReportService(ctx: Context) {
           eq(attachments.purpose, 'EVIDENCE'), isNull(attachments.reportId))).for('update');
         if (files.length !== new Set(input.attachmentIds).size) throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { attachmentIds: 'Bukti tidak ditemukan atau sudah dipakai.' } });
         if (files.some(f => f.scanStatus !== 'CLEAN')) throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { attachmentIds: 'Tunggu sampai semua bukti selesai diperiksa.' } });
+        // An image of the target itself (a QRIS photo), uploaded for the canvas rather than as general evidence.
+        const targetFiles = normalized.flatMap(t => t.attachmentId ? [t.attachmentId] : []);
+        if (targetFiles.length) {
+          const own = await tx.select({ id: attachments.id }).from(attachments).where(and(inArray(attachments.id, targetFiles), eq(attachments.ownerId, actor.id),
+            eq(attachments.purpose, 'INTEL'), eq(attachments.scanStatus, 'CLEAN'), isNull(attachments.reportId))).for('update');
+          if (own.length !== new Set(targetFiles).size) throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { targets: 'Gambar tujuan belum selesai diperiksa atau tidak tersedia.' } });
+        }
         let report: ReportRow | undefined;
         for (let attempt = 0; !report && attempt < 5; attempt++) {
           [report] = await tx.insert(reports).values({
@@ -206,13 +261,13 @@ export function createReportService(ctx: Context) {
           if (seen.has(unique)) continue;
           seen.add(unique);
           await insertItem(tx, { reportId: report.id, parentId: root.id, kind: t.kind, label: t.label, provider: t.provider, identifier: t.identifier,
-            relation: 'Tujuan pembayaran atau kontak pelaku', status: 'APPROVED', authorId: actor.id, decidedAt: now, decidedBy: actor.id });
+            details: t.details, attachmentId: t.attachmentId, relation: 'Tujuan pembayaran atau kontak pelaku', status: 'APPROVED', authorId: actor.id, decidedAt: now, decidedBy: actor.id });
         }
         if (input.districtCode) {
           await insertItem(tx, { reportId: report.id, parentId: root.id, kind: 'LOCATION', label: district(input.districtCode)!.name,
-            districtCode: input.districtCode, relation: 'Lokasi kejadian', status: 'APPROVED', authorId: actor.id, decidedAt: now, decidedBy: actor.id });
+            districtCode: input.districtCode, lat: input.point ? round(input.point.lat) : null, lng: input.point ? round(input.point.lng) : null, relation: 'Lokasi kejadian', status: 'APPROVED', authorId: actor.id, decidedAt: now, decidedBy: actor.id });
         }
-        await tx.update(attachments).set({ reportId: report.id }).where(inArray(attachments.id, input.attachmentIds));
+        await tx.update(attachments).set({ reportId: report.id }).where(inArray(attachments.id, [...input.attachmentIds, ...targetFiles]));
         await audit(tx, actor.id, 'REPORT_PUBLISHED', 'REPORT', report.id, null, { agreementVersion: AGREEMENT_VERSION });
         return report.code;
       });
@@ -274,6 +329,8 @@ export function createReportService(ctx: Context) {
         const row = await insertItem(tx, {
           reportId: report.id, parentId: parent.id, kind: input.kind, label: normalized.label, provider: normalized.provider,
           identifier: normalized.identifier, districtCode: input.kind === 'LOCATION' ? input.districtCode : null,
+          lat: input.kind === 'LOCATION' && input.point ? round(input.point.lat) : null, lng: input.kind === 'LOCATION' && input.point ? round(input.point.lng) : null,
+          details: extras(input.kind, normalized, input.ownerName),
           relation: input.relation, note: input.note || null, status: owner ? 'APPROVED' : 'PROPOSED', authorId: actor.id,
           sourceMessageId: input.sourceMessageId ?? null, attachmentId: input.attachmentId ?? null,
           decidedAt: owner ? now : null, decidedBy: owner ? actor.id : null,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseQris, qrisCrc } from '../../contracts/qris-v1';
+import { parseQris, qrisCrc, qrisMerchant } from '../../contracts/qris-v1';
 
 function tlv(tag: string, value: string) {
   return tag + Array.from(value).length.toString().padStart(2, '0') + value;
@@ -31,4 +31,9 @@ test('QRIS CRC, static and dynamic, UTF-8 fields and strict templates', () => {
   assert.equal(parseQris(qris(tlv('51', gui + '0299ID0'))).status, 'INVALID_INPUT');
   assert.equal(parseQris(qris(national, '11', 'KEDAI UJI', tlv('54', '2.123'))).status, 'INVALID_INPUT');
   assert.equal(parseQris('É'.repeat(513)).status, 'INVALID_INPUT');
+});
+
+test('QRIS merchant name and city', () => {
+  assert.deepEqual(qrisMerchant(qris(national)), { name: 'KEDAI UJI', city: 'KOTA UJI' });
+  assert.equal(qrisMerchant('bukan qris'), null);
 });

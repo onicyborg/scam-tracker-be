@@ -14,6 +14,7 @@ RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* \
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node drizzle ./drizzle
+COPY --chown=node:node assets ./assets
 COPY --chown=node:node drizzle-vault ./drizzle-vault
 USER node
 # API by default; the worker runs the same image with: node dist/src/worker/main.js

@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { bigint, check, date, index, jsonb, pgTable, text, timestamp, uniqueIndex, uuid, integer } from 'drizzle-orm/pg-core';
+import { bigint, check, date, doublePrecision, index, jsonb, pgTable, text, timestamp, uniqueIndex, uuid, integer } from 'drizzle-orm/pg-core';
 import { v7 } from 'uuid';
 
 const time = (name: string) => timestamp(name, { withTimezone: true });
@@ -39,6 +39,11 @@ export const intelItems = pgTable('intel_items', {
   provider: text(),
   identifier: text(),
   districtCode: text('district_code'),
+  /** Approximate point for LOCATION, rounded to about 100 m before it is stored. */
+  lat: doublePrecision(),
+  lng: doublePrecision(),
+  /** Display-only extras: the recipient name the reporter saw, or the merchant name and city inside a QRIS. */
+  details: jsonb().$type<{ ownerName?: string; city?: string }>(),
   relation: text(),
   note: text(),
   status: text().$type<'PROPOSED' | 'APPROVED' | 'REJECTED'>().notNull(),
@@ -57,6 +62,7 @@ export const intelItems = pgTable('intel_items', {
   index('intel_district').on(t.districtCode).where(sql`${t.districtCode} is not null`),
   check('intel_status', sql`${t.status} in ('PROPOSED','APPROVED','REJECTED')`),
   check('intel_root', sql`(${t.kind} = 'REPORT') = (${t.parentId} is null)`),
+  check('intel_point', sql`(${t.lat} is null) = (${t.lng} is null) and (${t.lat} is null or (${t.lat} between -90 and 90 and ${t.lng} between -180 and 180))`),
 ]);
 
 export const messages = pgTable('messages', {

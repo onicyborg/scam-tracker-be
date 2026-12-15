@@ -11,9 +11,10 @@ import { v7 } from 'uuid';
 import { session, tables, twoFactor, user } from './auth-schema';
 import { withEmailVault } from './auth-email-vault';
 import { createIdentityCrypto } from './identity-crypto';
+import { emailLinkMinutes } from './email/templates';
 import { passwordHashing } from './password';
 
-export type AuthMail = { to: string; kind: 'verify' | 'reset' | 'change' | 'changed' | 'dispute' | 'notice' | 'draft-expiring'; url: string; deliveryId?: string; expiresOn?: string };
+export type AuthMail = { to: string; kind: 'verify' | 'reset' | 'change' | 'changed'; url: string; deliveryId?: string };
 
 export const reservedAlias = /^(admin|administrator|moderator|mod|staff|staf|support|scamtracker|sistem|system|polisi|official|resmi)([0-9_-].*)?$/i;
 
@@ -80,10 +81,12 @@ export function createAccountAuth(pool: Pool, settings: {
       password: passwordHashing,
       requireEmailVerification: true,
       revokeSessionsOnPasswordReset: true,
+      resetPasswordTokenExpiresIn: emailLinkMinutes.reset * 60,
       sendResetPassword: async ({ user, url }) => settings.sendEmail({ to: user.email, kind: 'reset', url }),
     },
     emailVerification: {
       sendOnSignUp: true,
+      expiresIn: emailLinkMinutes.verify * 60,
       sendVerificationEmail: async ({ user, url }) => settings.sendEmail({ to: user.email, kind: 'verify', url }),
     },
   });

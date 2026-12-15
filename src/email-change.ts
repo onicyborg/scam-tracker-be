@@ -6,6 +6,7 @@ import { account, emailChanges, emailNotices, session, user } from './auth-schem
 import type { AuthMail } from './auth';
 import type { createIdentityCrypto } from './identity-crypto';
 import { v7 } from 'uuid';
+import { emailLinkMinutes } from './email/templates';
 import { passwordHashing } from './password';
 
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
@@ -42,7 +43,7 @@ export function createEmailChange(pool: Pool, settings: {
     const data = {
       sessionId, tokenHash, originalLookup: current.email,
       ciphertext: settings.identity.seal('email-change:' + tokenHash, email),
-      expiresAt: new Date(now().getTime() + 30 * 60_000),
+      expiresAt: new Date(now().getTime() + emailLinkMinutes.change * 60_000),
     };
     await db.insert(emailChanges).values({ userId, ...data }).onConflictDoUpdate({ target: emailChanges.userId, set: data });
     const url = new URL('/verifikasi-email', settings.origin);

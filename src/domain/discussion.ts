@@ -6,8 +6,15 @@ import { attachments, intelItems, messages, reports } from '../schema';
 import { notify, type Context } from './context';
 import type { ReportService } from './reports';
 
-export const uploadTypes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
-export const uploadLimit = 8 * 1024 * 1024;
+const evidenceTypes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+export const videoTypes = ['video/mp4', 'video/webm', 'video/quicktime'];
+const officeTypes = ['application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'];
+/** Every type the raw body parser accepts; which ones a purpose may use is checked in upload(). */
+export const uploadTypes = [...evidenceTypes, ...videoTypes, ...officeTypes];
+const fileLimit = 8 * 1024 * 1024;
+const videoLimit = 20 * 1024 * 1024;
+export const uploadLimit = videoLimit;
 
 const messageInput = z.object({
   body: z.string().trim().max(4000, 'Pesan maksimal 4000 karakter.').default(''),
@@ -112,8 +119,9 @@ export function createDiscussion(ctx: Context, reportService: ReportService) {
       const purpose = parse(z.enum(['EVIDENCE', 'CHAT', 'INTEL']), purposeInput);
       if (purpose !== 'CHAT') need(actor, 'verified');
       if (!Buffer.isBuffer(bytes) || !bytes.length) throw new AppError(422, 'UPLOAD_EMPTY');
-      if (!uploadTypes.includes(mime)) throw new AppError(415, 'UPLOAD_TYPE_UNSUPPORTED');
-      if (bytes.length > uploadLimit) throw new AppError(413, 'PAYLOAD_TOO_LARGE');
+      // Chat accepts video and Office documents too; evidence and canvas files stay images and PDF.
+      if (!(purpose === 'CHAT' ? uploadTypes : evidenceTypes).includes(mime)) throw new AppError(415, 'UPLOAD_TYPE_UNSUPPORTED');
+      if (bytes.length > (videoTypes.includes(mime) ? videoLimit : fileLimit)) throw new AppError(413, 'PAYLOAD_TOO_LARGE');
       const name = (typeof nameInput === 'string' ? nameInput : 'berkas').replace(/[^\p{L}\p{N} ._()-]/gu, '').trim().slice(0, 100) || 'berkas';
       await ctx.limit('upload', actor.id, 30, 3600);
       const [row] = await db.insert(attachments).values({ ownerId: actor.id, purpose, storageKey: 'pending', mime, name, size: bytes.length }).returning();
@@ -152,7 +160,13 @@ export function createDiscussion(ctx: Context, reportService: ReportService) {
         allowed = !!item;
       }
       if (!allowed) throw new AppError(404, 'FILE_NOT_FOUND');
-      return { bytes: await ctx.storage.get(row.storageKey), mime: row.mime, name: row.name };
+      const { storage } = ctx;
+      return {
+        id: row.id, mime: row.mime, name: row.name, size: row.size, sha256: row.sha256,
+        /** Full file, or the small preview made at scan time (older images without one fall back to the full file). */
+        read: (thumb = false) => thumb ? storage.get('thumbs/' + row.id).catch(() => storage.get(row.storageKey)) : storage.get(row.storageKey),
+        range: (start: number, end: number) => storage.range(row.storageKey, start, end),
+      };
     },
   };
 }

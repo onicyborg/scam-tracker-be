@@ -69,3 +69,10 @@ export function parseQris(payload: string): Qris {
   if (!nmid || !/^ID[0-9]{13}$/.test(nmid)) return { status: 'INSUFFICIENT_IDENTIFIER' };
   return { status: 'VALID', nmid, initiation };
 }
+
+/** Merchant name (tag 59) and city (tag 60) printed inside a QRIS, for display next to the NMID. */
+export function qrisMerchant(payload: string) {
+  const fields = parseQris(payload).status === 'VALID' ? readTlv(payload) : undefined;
+  if (!fields) return null;
+  return { name: fields.get('59')!.trim(), city: fields.get('60')!.trim() };
+}
