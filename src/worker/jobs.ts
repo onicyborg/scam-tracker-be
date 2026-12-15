@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { and, asc, eq, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, lt, sql } from 'drizzle-orm';
+import sharp from 'sharp';
 import type { Persona } from '../core/actor';
 import type { Context } from '../domain/context';
 import { notify } from '../domain/context';
@@ -69,6 +70,22 @@ export function createJobs(ctx: Context, scan: Scanner, appOrigin: string, log: 
         sql`${intelItems.status} IN ('APPROVED', 'PROPOSED')`)).orderBy(asc(intelItems.createdAt));
       const evidence = await db.select().from(attachments).where(and(eq(attachments.reportId, report.id), eq(attachments.purpose, 'EVIDENCE'),
         eq(attachments.scanStatus, 'CLEAN'))).orderBy(asc(attachments.createdAt));
+      const linkedIds = items.flatMap(i => i.attachmentId ? [i.attachmentId] : []);
+      const linked = linkedIds.length ? await db.select().from(attachments).where(and(inArray(attachments.id, linkedIds), eq(attachments.scanStatus, 'CLEAN'))) : [];
+      // pdfkit reads only JPEG and PNG; stored images are WebP, so each picture is re-encoded once, size-capped. At most 24 pictures.
+      let budget = 24;
+      const picture = async (file: typeof attachments.$inferSelect | undefined) => {
+        if (!file?.storageKey || !file.mime.startsWith('image/') || budget <= 0) return null;
+        budget--;
+        try {
+          return await sharp(await storage.get(file.storageKey)).rotate().resize({ width: 1100, height: 1100, fit: 'inside', withoutEnlargement: true })
+            .flatten({ background: '#ffffff' }).jpeg({ quality: 78 }).toBuffer();
+        } catch { return null; }
+      };
+      const itemImages = new Map<string, Buffer | null>();
+      for (const item of items) if (item.attachmentId) itemImages.set(item.id, await picture(linked.find(f => f.id === item.attachmentId)));
+      const evidenceImages: (Buffer | null)[] = [];
+      for (const file of evidence) evidenceImages.push(await picture(file));
       const personas = await ctx.actors.personas([report.authorId, job.requesterId, ...items.map(i => i.authorId)]);
       const alias = (userId: string) => '@' + ((personas.get(userId) as Persona | undefined)?.alias ?? 'akun-dihapus');
       const now = new Date();
@@ -80,9 +97,10 @@ export function createJobs(ctx: Context, scan: Scanner, appOrigin: string, log: 
         items: items.map(i => ({
           id: i.id, parentId: i.parentId, kind: i.kind, kindLabel: intelKinds.find(k => k.code === i.kind)?.label ?? 'Laporan', label: i.label,
           provider: providerLabel(i.kind, i.provider), relation: i.relation, note: i.note, status: i.status, author: alias(i.authorId),
-          createdAt: i.createdAt, decidedAt: i.decidedAt,
+          createdAt: i.createdAt, decidedAt: i.decidedAt, details: i.details, point: i.lat !== null && i.lng !== null ? { lat: i.lat, lng: i.lng } : null,
+          image: itemImages.get(i.id) ?? null,
         })),
-        evidence: evidence.map(e => ({ name: e.name, sha256: e.sha256, size: e.size })),
+        evidence: evidence.map((e, n) => ({ name: e.name, sha256: e.sha256, size: e.size, mime: e.mime, image: evidenceImages[n] })),
       });
       const key = 'exports/' + id + '.pdf';
       await storage.put(key, pdf, 'application/pdf');
