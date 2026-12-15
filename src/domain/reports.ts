@@ -147,7 +147,7 @@ export function createReportService(ctx: Context) {
       const reveal = !!actor?.emailVerified;
       const isAuthor = actor?.id === report.authorId;
       return {
-        ...summary, story: report.story, incidentDate: report.incidentDate, lossAmount: report.lossAmount,
+        ...summary, id: report.id, story: report.story, incidentDate: report.incidentDate, lossAmount: report.lossAmount,
         hiddenReason: report.status === 'HIDDEN' ? report.hiddenReason : null,
         agreementVersion: report.agreementVersion, updatedAt: report.updatedAt.toISOString(),
         evidence, intel: items.map(item => itemView(item, personas, reveal)),

@@ -36,6 +36,13 @@ export function createAccount(ctx: Context, auth: AccountAuth, phoneStatus: (use
     return row ? open(userId, row.ciphertext) : null;
   }
 
+  async function maskedEmail(userId: string) {
+    const { rows: [row] } = await vault.query<{ email: string; emailCiphertext: string }>(
+      'SELECT email, email_ciphertext AS "emailCiphertext" FROM identity_vault.users WHERE id = $1', [userId]);
+    if (!row) return null;
+    return auth.identity.open('auth-email:' + row.email, row.emailCiphertext).replace(/^(.{1,2})[^@]*(@.*)$/, '$1•••$2');
+  }
+
   return {
     async me(headers: IncomingHttpHeaders, actor: Actor | null) {
       const session = await auth.auth.api.getSession({ headers: fromNodeHeaders(headers), query: { disableCookieCache: true } });
@@ -43,14 +50,15 @@ export function createAccount(ctx: Context, auth: AccountAuth, phoneStatus: (use
       if (session.session.recoveryRequired || !actor) {
         return { alias: session.user.name, recoveryRequired: true, twoFactorEnabled: session.user.twoFactorEnabled, emailVerified: session.user.emailVerified };
       }
-      const [phone, profile, unread] = await Promise.all([
+      const [phone, profile, unread, email] = await Promise.all([
         phoneStatus(actor.id), readProfile(actor.id),
         ctx.db.select({ n: sql<number>`count(*)::int` }).from(notifications).where(and(eq(notifications.userId, actor.id), isNull(notifications.readAt))),
+        maskedEmail(actor.id),
       ]);
       const { rows: [role] } = await vault.query<{ role: string }>('SELECT role FROM identity_vault.staff_roles WHERE user_id = $1', [actor.id]);
       return {
         persona: { publicId: actor.publicId, alias: actor.alias, avatarSeed: actor.avatarSeed, avatarColor: actor.avatarColor },
-        alias: actor.alias, email: session.user.email.replace(/^(.{2}).*(@.*)$/, '$1•••$2'),
+        alias: actor.alias, email,
         emailVerified: actor.emailVerified, phone, profile, level: actor.level,
         twoFactorEnabled: session.user.twoFactorEnabled, recoveryRequired: false,
         staffRole: actor.staffRole, pendingStaffRole: !actor.staffRole && role ? role.role : null,

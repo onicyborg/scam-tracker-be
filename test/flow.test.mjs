@@ -20,6 +20,7 @@ test('verification levels gate reporting', async () => {
   const me = await t.as(reporter).get('/api/v1/me').expect(200);
   assert.equal(me.body.level, 'MEMBER');
   assert.deepEqual(me.body.checklist, { email: true, phone: false, profile: false });
+  assert.equal(me.body.email, 'pe•••@example.test');
   const blocked = await t.as(reporter).post('/api/v1/reports', {}).set('Idempotency-Key', v7()).expect(403);
   assert.equal(blocked.body.code, 'FULL_VERIFICATION_REQUIRED');
   assert.deepEqual(blocked.body.missing, ['PHONE', 'PROFILE']);

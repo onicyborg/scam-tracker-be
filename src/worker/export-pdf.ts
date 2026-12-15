@@ -35,10 +35,13 @@ export function renderReportPdf(data: ExportData): Promise<Buffer> {
     pdf.fillColor('#ffffff').fontSize(20).text(data.code, 48, 48);
     pdf.fillColor(ink).fontSize(18).text(data.title, 48, 116, { width });
     pdf.moveDown(0.4).fontSize(9).fillColor(muted)
-      .text(`Diterbitkan ${date(data.publishedAt)} oleh ${data.author} · Dokumen dibuat ${date(data.generatedAt)} untuk ${data.requester}`, { width });
-    pdf.moveDown(0.8).rect(48, pdf.y, width, 46).fill('#FEF3C7');
-    pdf.fillColor('#78350F').fontSize(8.5).text(exportDisclaimer, 58, pdf.y - 40, { width: width - 20 });
-    pdf.moveDown(1.6);
+      .text(`Diterbitkan ${date(data.publishedAt)} oleh ${data.author} · Dokumen dibuat ${date(data.generatedAt)} untuk ${data.requester}`, 48, pdf.y, { width });
+    pdf.fontSize(8.5);
+    const boxTop = pdf.y + 10;
+    const boxHeight = pdf.heightOfString(exportDisclaimer, { width: width - 20 }) + 16;
+    pdf.rect(48, boxTop, width, boxHeight).fill('#FEF3C7');
+    pdf.fillColor('#78350F').text(exportDisclaimer, 58, boxTop + 8, { width: width - 20 });
+    pdf.y = boxTop + boxHeight + 6;
 
     const section = (title: string) => {
       if (pdf.y > pdf.page.height - 140) pdf.addPage();
@@ -47,7 +50,11 @@ export function renderReportPdf(data: ExportData): Promise<Buffer> {
       pdf.moveDown(0.6).fillColor(ink);
     };
     const field = (label: string, value: string) => {
-      pdf.fontSize(9).fillColor(muted).text(label, 48, pdf.y, { continued: true, width }).fillColor(ink).text('  ' + value);
+      const top = pdf.y;
+      pdf.fontSize(9).fillColor(muted).text(label, 48, top, { width: 120 });
+      const after = pdf.y;
+      pdf.fillColor(ink).text(value, 172, top, { width: width - 124 });
+      pdf.y = Math.max(after, pdf.y) + 2;
     };
 
     section('Ringkasan laporan');
@@ -56,7 +63,7 @@ export function renderReportPdf(data: ExportData): Promise<Buffer> {
     if (data.lossAmount !== null) field('Perkiraan kerugian', rupiah(data.lossAmount));
     if (data.district) field('Lokasi', data.district);
     field('Tautan', data.url);
-    pdf.moveDown(0.5).fontSize(10).fillColor(ink).text(data.story, { width, align: 'left', lineGap: 2 });
+    pdf.moveDown(0.5).fontSize(10).fillColor(ink).text(data.story, 48, pdf.y, { width, align: 'left', lineGap: 2 });
 
     section('Informasi terkait pelaku');
     pdf.fontSize(8.5).fillColor(muted).text('Setiap informasi terhubung ke informasi induknya. Indentasi menunjukkan hubungan tersebut.', { width });
