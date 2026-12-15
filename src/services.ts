@@ -7,6 +7,7 @@ import { readAccountConfig, readGowaConfig } from './account-config';
 import { accountRoutes } from './account-routes';
 import { createAccountAuth, type AuthMail } from './auth';
 import { resendAuthMail } from './auth-mail';
+import { renderEmail } from './email/templates';
 import { readConfig } from './config';
 import { createActors } from './core/actor';
 import { createLimiter } from './core/rate-limit';
@@ -29,8 +30,12 @@ export function createServices(env = process.env, overrides: { storage?: Storage
   const app = new Pool({ connectionString: config.DATABASE_URL, connectionTimeoutMillis: 3000, max: 10 });
   const vault = new Pool({ connectionString: account.VAULT_DATABASE_URL, connectionTimeoutMillis: 3000, max: 10 });
   const sendEmail = overrides.sendEmail ?? (account.EMAIL_PROVIDER === 'resend'
-    ? resendAuthMail(account.RESEND_API_KEY, account.EMAIL_FROM)
-    : async (message: AuthMail) => { await appendFile(account.AUTH_MOCK_MAIL_FILE, JSON.stringify(message) + '\n', { mode: 0o600 }); });
+    ? resendAuthMail(account.RESEND_API_KEY, account.EMAIL_FROM, { replyTo: account.EMAIL_REPLY_TO })
+    : async (message: AuthMail) => {
+      // The mock keeps the rendered email so local QA can preview exactly what Resend would send.
+      const { subject, html } = renderEmail(message);
+      await appendFile(account.AUTH_MOCK_MAIL_FILE, JSON.stringify({ ...message, subject, html }) + '\n', { mode: 0o600 });
+    });
   const auth = createAccountAuth(vault, {
     origin: account.APP_ORIGIN, secret: account.AUTH_SECRET,
     emailEncryptionKey: account.AUTH_EMAIL_ENCRYPTION_KEY, emailLookupKey: account.AUTH_EMAIL_LOOKUP_KEY, sendEmail,

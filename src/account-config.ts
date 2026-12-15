@@ -17,7 +17,12 @@ const common = z.object({
 });
 const schema = z.discriminatedUnion('EMAIL_PROVIDER', [
   common.extend({ EMAIL_PROVIDER: z.literal('mock'), AUTH_MOCK_MAIL_FILE: z.string().refine(isAbsolute) }),
-  common.extend({ EMAIL_PROVIDER: z.literal('resend'), RESEND_API_KEY: z.string().min(1), EMAIL_FROM: z.email() }),
+  common.extend({
+    EMAIL_PROVIDER: z.literal('resend'), RESEND_API_KEY: z.string().min(1),
+    // Either "noreply@domain" or "ScamTracker <noreply@domain>".
+    EMAIL_FROM: z.union([z.email(), z.string().regex(/^[^<>"\r\n]{1,64} <[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+>$/)]),
+    EMAIL_REPLY_TO: z.email().optional(),
+  }),
 ]);
 
 export function readAccountConfig(env = process.env) {

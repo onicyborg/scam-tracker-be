@@ -1,32 +1,32 @@
+import { randomUUID } from 'node:crypto';
 import type { AuthMail } from './auth';
+import { renderEmail } from './email/templates';
 
-export function resendAuthMail(apiKey: string, from: string) {
-  return async ({ to, kind, url, deliveryId, expiresOn }: AuthMail) => {
-    const content = {
-      verify: ['Verifikasi email ScamTracker', 'Verifikasi alamat email kamu melalui tautan berikut.'],
-      reset: ['Atur ulang kata sandi ScamTracker', 'Atur ulang kata sandi kamu melalui tautan berikut.'],
-      change: ['Konfirmasi email baru ScamTracker', 'Konfirmasi penggantian email melalui tautan berikut.'],
-      dispute: ['Akses sanggahan ScamTracker', 'Buka tautan ini untuk melanjutkan sanggahan. Tautan berlaku 15 menit dan hanya bisa dipakai sekali.'],
-      notice: ['Pemberitahuan ScamTracker', 'Masuk untuk membaca pemberitahuan baru.'],
-      'draft-expiring': ['Pengingat draft ScamTracker', 'Draft yang tidak diperbarui akan kedaluwarsa pada ' + (expiresOn ?? 'tanggal yang tercantum di akun') + '. Masuk untuk melihat atau memperbarui draft.'],
-      changed: ['Email ScamTracker telah diganti', 'Jika kamu tidak meminta perubahan ini, hubungi dukungan.'],
-    }[kind];
+export function resendAuthMail(apiKey: string, from: string, options: { replyTo?: string } = {}) {
+  const sender = from.includes('<') ? from : `ScamTracker <${from}>`;
+  return async (mail: AuthMail) => {
+    const email = renderEmail(mail, { supportEmail: options.replyTo });
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
         Authorization: 'Bearer ' + apiKey,
         'Content-Type': 'application/json',
-        ...(deliveryId ? { 'Idempotency-Key': deliveryId } : {}),
+        ...(mail.deliveryId ? { 'Idempotency-Key': mail.deliveryId } : {}),
       },
       body: JSON.stringify({
-        from,
-        to: [to],
-        subject: content[0],
-        text: content[1] + '\n\n' + url,
+        from: sender,
+        to: [mail.to],
+        subject: email.subject,
+        html: email.html,
+        text: email.text,
+        ...(options.replyTo ? { reply_to: options.replyTo } : {}),
+        // A unique reference keeps Gmail from collapsing repeated account emails into one thread.
+        headers: { 'X-Entity-Ref-ID': mail.deliveryId ?? randomUUID() },
+        tags: [{ name: 'category', value: 'account_' + mail.kind }],
       }),
       redirect: 'error',
       signal: AbortSignal.timeout(8000),
     });
-    if (!response.ok) throw new Error('Email delivery unavailable');
+    if (!response.ok) throw new Error('Email delivery unavailable (HTTP ' + response.status + ')');
   };
 }
