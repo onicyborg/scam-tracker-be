@@ -1,0 +1,13 @@
+# Rilis ScamTracker di VPS
+
+Workflow di masing-masing repo memvalidasi PR dan push ke `main`. Push ke `development` memvalidasi, menerbitkan image repo ke GHCR, lalu mengirim digest ke VPS. Pemilik proyek membuat `development` dan mempromosikan revisi dari `main` di kedua repo.
+
+## VPS
+
+- Pasang `compose.release.yaml` dan `receive-release.sh` di `/opt/scamtracker` dengan kepemilikan root. Pasang konfigurasi Nginx dari repo pada port origin 8080. Proxy publik penyedia VPS mengakhiri TLS dan meneruskan hostname asli. Jalankan `nginx -t` sebelum reload.
+- Pasang kunci SSH deployment khusus per repo dengan opsi `restrict,command="/opt/scamtracker/receive-release.sh api"` untuk backend dan argumen `web` untuk frontend.
+- Pada environment GitHub `development` di kedua repo, set variabel `VPS_HOST`, `VPS_PORT`, dan secret `VPS_SSH_KEY` serta `VPS_KNOWN_HOSTS`. Untuk frontend, set `NEXT_PUBLIC_TURNSTILE_SITE_KEY` jika Turnstile dipakai.
+- Sediakan `/opt/scamtracker/api.env` dengan mode 600 dan role runtime PostgreSQL. Set `NODE_ENV=production`, `APP_ORIGIN=https://scamtracker.geats.web.id`, `REDIS_URL=redis://redis:6379` dan `CLAMAV_HOST=clamav`. Gunakan kredensial penyimpanan, email, WhatsApp, dan autentikasi dari konfigurasi privat deployment.
+- Siapkan skema v3 dan grants sebelum promosi pertama. Jalankan migrasi terpisah dengan role pemilik bila rilis membutuhkannya. Untuk rilis yang mengubah kontrak API, siapkan versi yang kompatibel agar kedua repo bisa dipromosikan bertahap.
+
+VPS menunggu kedua digest untuk rilis pertama. Worker pemindai dijalankan dari image backend yang sama. Skrip memeriksa readiness API, respons web, dan isolasi endpoint internal sebelum menyimpan referensi rilis. Jika pengujian gagal, skrip mengaktifkan kembali set image rilis terakhir yang tercatat. Jika skema berubah secara inkompatibel, pulihkan skema dengan prosedur yang sesuai sebelum mencoba rollback image.
