@@ -3,7 +3,8 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: [main, development]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -46,10 +47,65 @@ jobs:
       - run: pnpm test
       - name: Verify the v3 API end to end with PostgreSQL and Redis
         env:
-          TEST_DATABASE_URL: postgresql://scamtracker:local-ci@localhost:${{ job.services.postgres.ports[5432] }}/auth_spike
-          TEST_REDIS_URL: redis://localhost:${{ job.services.redis.ports[6379] }}/9
+          TEST_DATABASE_URL: postgresql://scamtracker:local-ci@localhost:${{ job.services.postgres.ports['5432'] }}/auth_spike
+          TEST_REDIS_URL: redis://localhost:${{ job.services.redis.ports['6379'] }}/9
         run: pnpm test:integration
       - uses: actions/upload-artifact@v4
         with:
           name: api-contract-v3
           path: artifacts/openapi.json
+  deploy:
+    if: github.ref == 'refs/heads/development' && github.event_name != 'pull_request'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: development
+    concurrency:
+      group: deploy-development
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: image
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/${{ github.repository }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Submit release to VPS
+        env:
+          VPS_HOST: ${{ vars.VPS_HOST }}
+          VPS_PORT: ${{ vars.VPS_PORT }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          VPS_ENV: ${{ secrets.VPS_ENV }}
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$VPS_ENV" ]]; then
+            echo 'Set the VPS_ENV secret in the backend development environment.' >&2
+            exit 1
+          fi
+          credentials=$(mktemp -d)
+          trap 'rm -rf "$credentials"' EXIT
+          umask 077
+          printf '%s\n' "$VPS_SSH_KEY" > "$credentials/key"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$credentials/known_hosts"
+          {
+            printf '%s\n' "$IMAGE_DIGEST" "$GITHUB_ACTOR" "$GHCR_TOKEN"
+            printf '%s\0' "$VPS_ENV"
+          } |
+            ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile="$credentials/known_hosts" -i "$credentials/key" \
+              -p "$VPS_PORT" "root@$VPS_HOST"
