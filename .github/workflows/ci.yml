@@ -88,16 +88,24 @@ jobs:
           VPS_PORT: ${{ vars.VPS_PORT }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          VPS_ENV: ${{ secrets.VPS_ENV }}
           IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          if [[ -z "$VPS_ENV" ]]; then
+            echo 'Set the VPS_ENV secret in the backend development environment.' >&2
+            exit 1
+          fi
           credentials=$(mktemp -d)
           trap 'rm -rf "$credentials"' EXIT
           umask 077
           printf '%s\n' "$VPS_SSH_KEY" > "$credentials/key"
           printf '%s\n' "$VPS_KNOWN_HOSTS" > "$credentials/known_hosts"
-          printf '%s\n' "$IMAGE_DIGEST" "$GITHUB_ACTOR" "$GHCR_TOKEN" |
+          {
+            printf '%s\n' "$IMAGE_DIGEST" "$GITHUB_ACTOR" "$GHCR_TOKEN"
+            printf '%s\0' "$VPS_ENV"
+          } |
             ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
               -o UserKnownHostsFile="$credentials/known_hosts" -i "$credentials/key" \
               -p "$VPS_PORT" "root@$VPS_HOST"
