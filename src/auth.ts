@@ -3,6 +3,7 @@ import { APIError, betterAuth } from 'better-auth';
 import { drizzleAdapter } from '@better-auth/drizzle-adapter';
 import { and, eq, ne } from 'drizzle-orm';
 import { createAuthMiddleware } from 'better-auth/api';
+import type { authRateLimitStorage } from './core/rate-limit';
 import { twoFactor as mfa } from 'better-auth/plugins/two-factor';
 import { toNodeHandler } from 'better-auth/node';
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -24,6 +25,8 @@ export function createAccountAuth(pool: Pool, settings: {
   emailEncryptionKey: string;
   emailLookupKey: string;
   sendEmail(message: AuthMail): Promise<void>;
+  /** Shared rate-limit storage; without it Better Auth counts in process memory. */
+  rateLimitStorage?: ReturnType<typeof authRateLimitStorage>;
 }) {
   const identity = createIdentityCrypto(
     createSecretKey(Buffer.from(settings.emailEncryptionKey, 'hex')),
@@ -37,7 +40,9 @@ export function createAccountAuth(pool: Pool, settings: {
     database: withEmailVault(drizzleAdapter(db, {
       provider: 'pg', schema: tables, transaction: true,
     }), identity),
-    advanced: { database: { generateId: () => v7() } },
+    // Nginx replaces X-Forwarded-For with the single real client address, so it is the only header trusted here.
+    advanced: { database: { generateId: () => v7() }, ipAddress: { ipAddressHeaders: ['x-forwarded-for'] } },
+    rateLimit: settings.rateLimitStorage ? { customStorage: settings.rateLimitStorage } : undefined,
     databaseHooks: {
       user: {
         create: {
