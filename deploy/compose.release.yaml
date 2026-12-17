@@ -17,6 +17,9 @@ services:
     image: ${SCAMTRACKER_API_IMAGE:?Set the immutable API image ref}
     env_file:
       - ${SCAMTRACKER_API_ENV_FILE:?Set the private API env path}
+    environment:
+      # Host Nginx reaches the API through the Docker bridge gateway; trust its X-Forwarded-For.
+      TRUSTED_PROXY_IPS: 172.16.0.0/12
     networks: [default, database]
     ports:
       - "127.0.0.1:18081:3001"

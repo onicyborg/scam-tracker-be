@@ -10,7 +10,7 @@ import { resendAuthMail } from './auth-mail';
 import { renderEmail } from './email/templates';
 import { readConfig } from './config';
 import { createActors } from './core/actor';
-import { createLimiter } from './core/rate-limit';
+import { authRateLimitStorage, createLimiter } from './core/rate-limit';
 import { storageFromEnv, type Storage } from './core/storage';
 import { createAccount } from './domain/account';
 import type { Context } from './domain/context';
@@ -37,12 +37,13 @@ export function createServices(env = process.env, overrides: { storage?: Storage
       const { subject, html } = renderEmail(message);
       await appendFile(account.AUTH_MOCK_MAIL_FILE, JSON.stringify({ ...message, subject, html }) + '\n', { mode: 0o600 });
     });
+  const redis = new Redis(config.REDIS_URL, { maxRetriesPerRequest: 1, enableOfflineQueue: false, lazyConnect: false });
+  redis.on('error', () => undefined);
   const auth = createAccountAuth(vault, {
     origin: account.APP_ORIGIN, secret: account.AUTH_SECRET,
     emailEncryptionKey: account.AUTH_EMAIL_ENCRYPTION_KEY, emailLookupKey: account.AUTH_EMAIL_LOOKUP_KEY, sendEmail,
+    rateLimitStorage: authRateLimitStorage(redis),
   });
-  const redis = new Redis(config.REDIS_URL, { maxRetriesPerRequest: 1, enableOfflineQueue: false, lazyConnect: false });
-  redis.on('error', () => undefined);
   const gowa = config.OTP_PROVIDER === 'gowa' ? readGowaConfig(env) : undefined;
   const mockPhoneFile = env.AUTH_MOCK_PHONE_FILE;
   if (!gowa && !mockPhoneFile?.startsWith('/')) throw new Error('Invalid configuration: AUTH_MOCK_PHONE_FILE');

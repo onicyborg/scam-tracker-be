@@ -2,8 +2,6 @@ import { createApps, logger } from './app';
 import { apiRoutes } from './routes';
 import { createServices } from './services';
 import { attachSocket } from './socket';
-import { reports } from './schema';
-import { eq } from 'drizzle-orm';
 
 async function main() {
   const wiring = createServices();
@@ -24,8 +22,8 @@ async function main() {
       return `scamtracker_ready 1\nscamtracker_attachments_pending ${pending}\n`;
     },
   });
-  const socket = attachSocket(publicApp.getHttpServer(), account.APP_ORIGIN, async code =>
-    (await wiring.ctx.db.select({ id: reports.id }).from(reports).where(eq(reports.code, code)).limit(1)).length > 0);
+  const socket = attachSocket(publicApp.getHttpServer(), account.APP_ORIGIN, async (code, headers) =>
+    Boolean(await services.reports.visibleReport(code, await services.actors.identify(headers))));
   wiring.setEmitter((code, scope) => socket.emit(code, scope));
   await Promise.all([publicApp.listen(config.API_PORT, config.API_BIND_HOST), internalApp.listen(config.INTERNAL_PORT, config.API_BIND_HOST)]);
   logger.info({ port: config.API_PORT }, 'API ready');
