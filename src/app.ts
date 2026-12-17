@@ -52,6 +52,11 @@ async function nest(controllers: (new (...args: never[]) => unknown)[], deps: Ap
     const requestId = randomUUID();
     res.locals.requestId = requestId;
     res.setHeader('x-request-id', requestId);
+    // The API only returns data, never pages: nothing may frame, sniff or run it. File responses set their own CSP.
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
     res.on('finish', () => logger.info({ requestId, statusCode: res.statusCode }, 'request completed'));
     next();
   });
@@ -66,6 +71,8 @@ export async function createApps(deps: AppDependencies) {
   if (deps.authHandler) express.all('/api/auth/{*path}', deps.authHandler);
   if (deps.api) publicApp.use('/api/v1', deps.api);
   if (deps.account) publicApp.use('/api/v1/me', deps.account);
+  // One plain shape for unknown routes instead of the framework's "Cannot GET <path>".
+  publicApp.use((_req: Request, res: Response) => { res.status(404).json({ code: 'NOT_FOUND' }); });
   const internalApp = await nest([InternalController], deps);
   return { publicApp, internalApp, openApi: openApiDocument() };
 }

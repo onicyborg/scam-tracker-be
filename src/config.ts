@@ -10,8 +10,14 @@ const schema = z.object({
   REDIS_URL: url(['redis:', 'rediss:']),
   EMAIL_PROVIDER: z.enum(['mock', 'resend']).default('mock'),
   OTP_PROVIDER: z.enum(['mock', 'gowa']).default('mock'),
+  // Addresses or CIDR ranges of the reverse proxy in front of the API (Express "trust proxy").
   TRUSTED_PROXY_IPS: z.string().transform(value => value.split(',').map(ip => ip.trim()))
-    .refine(ips => ips.every(ip => isIP(ip) !== 0)).optional(),
+    .refine(ips => ips.every(ip => {
+      const [address, bits, extra] = ip.split('/');
+      const family = isIP(address);
+      if (family === 0 || extra !== undefined) return false;
+      return bits === undefined || (/^\d{1,3}$/.test(bits) && Number(bits) <= (family === 4 ? 32 : 128));
+    })).optional(),
 });
 
 export function readConfig(env = process.env) {

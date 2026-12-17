@@ -18,7 +18,7 @@ const databaseUrl = process.env.TEST_DATABASE_URL;
 assert(databaseUrl, 'Set TEST_DATABASE_URL to a disposable PostgreSQL database');
 
 /** Boots the real Nest/Express app against a freshly reset database, with synthetic mail, OTP and storage. */
-export async function boot() {
+export async function boot({ trustedProxyIps } = {}) {
   process.env.MIGRATION_DATABASE_URL = databaseUrl;
   await resetAll();
   const dir = mkdtempSync(join(tmpdir(), 'st-test-'));
@@ -38,7 +38,7 @@ export async function boot() {
   await wiring.redis.flushdb();
   const quiet = { info() {}, error() {} };
   const { publicApp } = await createApps({
-    ready: async () => {}, authHandler: wiring.auth.handler,
+    ready: async () => {}, authHandler: wiring.auth.handler, trustedProxyIps,
     api: apiRoutes(origin, wiring.services, quiet), account: wiring.accountHandler,
   });
   await publicApp.init();

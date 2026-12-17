@@ -22,3 +22,14 @@ export function createLimiter(redis: Redis | undefined): Limiter {
     if (typeof retryAfter === 'number' && retryAfter > 0) throw new AppError(429, 'RATE_LIMITED', { retryAfter });
   };
 }
+
+/** Better Auth rate-limit storage in Redis: shared by every API process and kept across restarts. Fails closed like the limiter above. */
+export function authRateLimitStorage(redis: Redis) {
+  return {
+    async consume(key: string, rule: { window: number; max: number }) {
+      const hashed = 'st3:auth:' + createHash('sha256').update(key).digest('hex').slice(0, 32);
+      const retryAfter = await redis.eval(script, 1, hashed, rule.max, rule.window);
+      return typeof retryAfter === 'number' && retryAfter > 0 ? { allowed: false, retryAfter } : { allowed: true, retryAfter: null };
+    },
+  };
+}
