@@ -116,8 +116,9 @@ export function createDiscussion(ctx: Context, reportService: ReportService) {
 
     async upload(actorInput: Actor | null, purposeInput: unknown, nameInput: unknown, mime: string, bytes: unknown) {
       const actor = need(actorInput, 'member');
-      const purpose = parse(z.enum(['EVIDENCE', 'CHAT', 'INTEL']), purposeInput);
-      if (purpose !== 'CHAT') need(actor, 'verified');
+      const purpose = parse(z.enum(['EVIDENCE', 'CHAT', 'INTEL', 'SOURCE']), purposeInput);
+      if (purpose === 'SOURCE') need(actor, 'super');
+      else if (purpose !== 'CHAT') need(actor, 'verified');
       if (!Buffer.isBuffer(bytes) || !bytes.length) throw new AppError(422, 'UPLOAD_EMPTY');
       // Chat accepts video and Office documents too; evidence and canvas files stay images and PDF.
       if (!(purpose === 'CHAT' ? uploadTypes : evidenceTypes).includes(mime)) throw new AppError(415, 'UPLOAD_TYPE_UNSUPPORTED');
@@ -142,6 +143,8 @@ export function createDiscussion(ctx: Context, reportService: ReportService) {
     async file(actor: Actor | null, id: string) {
       const [row] = await db.select().from(attachments).where(eq(attachments.id, parse(z.uuid(), id)));
       if (!row || row.scanStatus !== 'CLEAN') throw new AppError(404, 'FILE_NOT_FOUND');
+      // Public-source evidence (screenshots of other people's posts) is never public, not even to moderators.
+      if (row.purpose === 'SOURCE' && actor?.staffRole !== 'SUPER_ADMIN') throw new AppError(404, 'FILE_NOT_FOUND');
       let allowed = actor?.id === row.ownerId || !!actor?.staffRole;
       if (!allowed && row.reportId) {
         const [report] = await db.select({ status: reports.status }).from(reports).where(eq(reports.id, row.reportId));

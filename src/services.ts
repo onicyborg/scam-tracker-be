@@ -19,6 +19,7 @@ import { createDiscussion } from './domain/discussion';
 import { createModeration } from './domain/moderation';
 import { createReportService } from './domain/reports';
 import { createSitePreview, fetchPreview } from './domain/site-preview';
+import { createSources } from './domain/sources';
 import { createEmailChange } from './email-change';
 import { createPhoneVerification } from './phone';
 import { gowaDelivery } from './phone-delivery';
@@ -63,12 +64,14 @@ export function createServices(env = process.env, overrides: { storage?: Storage
   let emitter: Context['emit'] = () => undefined;
   const ctx: Context = { db, app, vault, actors, storage: overrides.storage ?? storageFromEnv(env), limit, emit: (code, scope) => emitter(code, scope) };
   const reports = createReportService(ctx);
+  const sources = createSources(ctx);
   return {
     config, account, app, vault, redis, auth, ctx, emailChange,
     setEmitter(next: Context['emit']) { emitter = next; },
     services: {
       actors, limit, reports,
-      discovery: createDiscovery(ctx, reports),
+      sources,
+      discovery: createDiscovery(ctx, reports, sources),
       discussion: createDiscussion(ctx, reports),
       moderation: createModeration(ctx, reports),
       sites: createSitePreview(ctx, overrides.fetchPreview),

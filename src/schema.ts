@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { bigint, check, date, doublePrecision, index, jsonb, pgTable, text, timestamp, uniqueIndex, uuid, integer } from 'drizzle-orm/pg-core';
+import { bigint, check, date, doublePrecision, index, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid, integer } from 'drizzle-orm/pg-core';
 import { v7 } from 'uuid';
 
 const time = (name: string) => timestamp(name, { withTimezone: true });
@@ -84,7 +84,7 @@ export const messages = pgTable('messages', {
 export const attachments = pgTable('attachments', {
   id: id(),
   ownerId: uuid('owner_id').notNull(),
-  purpose: text().$type<'EVIDENCE' | 'CHAT' | 'INTEL'>().notNull(),
+  purpose: text().$type<'EVIDENCE' | 'CHAT' | 'INTEL' | 'SOURCE'>().notNull(),
   reportId: uuid('report_id'),
   storageKey: text('storage_key').notNull(),
   mime: text().notNull(),
@@ -99,7 +99,7 @@ export const attachments = pgTable('attachments', {
 }, t => [
   index('attachments_pending').on(t.createdAt).where(sql`${t.scanStatus} = 'PENDING'`),
   index('attachments_report').on(t.reportId),
-  check('attachments_purpose', sql`${t.purpose} in ('EVIDENCE','CHAT','INTEL')`),
+  check('attachments_purpose', sql`${t.purpose} in ('EVIDENCE','CHAT','INTEL','SOURCE')`),
 ]);
 
 export const flags = pgTable('flags', {
@@ -161,3 +161,58 @@ export const auditEvents = pgTable('audit_events', {
   meta: jsonb().$type<Record<string, unknown>>().notNull().default({}),
   createdAt: time('created_at').notNull().defaultNow(),
 }, t => [index('audit_target').on(t.targetType, t.targetId)]);
+
+/**
+ * Cases a Super Admin curated from public posts (for now: Facebook scam-warning groups), kept apart from reports.
+ * They have no author who owns them; only the identifiers and a short modus are ever shown publicly.
+ * The source link, evidence files and internal note stay staff-only.
+ */
+export const sourceCases = pgTable('source_cases', {
+  id: id(),
+  source: text().$type<'FACEBOOK_GROUP'>().notNull(),
+  sourceUrl: text('source_url').notNull(),
+  /** First day of the month the post was published; only the month is shown. */
+  postedOn: date('posted_on').notNull(),
+  modus: text().notNull(),
+  note: text(),
+  evidenceIds: uuid('evidence_ids').array().notNull(),
+  status: text().$type<'ACTIVE' | 'HIDDEN'>().notNull().default('ACTIVE'),
+  hiddenReason: text('hidden_reason'),
+  createdBy: uuid('created_by').notNull(),
+  reviewAt: date('review_at').notNull(),
+  createdAt: time('created_at').notNull().defaultNow(),
+  updatedAt: time('updated_at').notNull().defaultNow(),
+}, t => [
+  index('source_cases_status').on(t.status, t.id),
+  check('source_cases_source', sql`${t.source} in ('FACEBOOK_GROUP')`),
+  check('source_cases_status_check', sql`${t.status} in ('ACTIVE','HIDDEN')`),
+  check('source_cases_evidence', sql`cardinality(${t.evidenceIds}) between 1 and 6`),
+]);
+
+export const sourceTargets = pgTable('source_targets', {
+  id: id(),
+  caseId: uuid('case_id').notNull().references(() => sourceCases.id, { onDelete: 'cascade' }),
+  kind: text().$type<'BANK' | 'WALLET' | 'PHONE'>().notNull(),
+  provider: text(),
+  identifier: text().notNull(),
+}, t => [
+  index('source_targets_lookup').on(t.kind, t.provider, t.identifier),
+  unique('source_targets_once').on(t.caseId, t.kind, t.provider, t.identifier).nullsNotDistinct(),
+  check('source_targets_kind', sql`${t.kind} in ('BANK','WALLET','PHONE')`),
+]);
+
+export const sourceCorrections = pgTable('source_corrections', {
+  id: id(),
+  caseId: uuid('case_id').notNull().references(() => sourceCases.id, { onDelete: 'cascade' }),
+  reporterId: uuid('reporter_id').notNull(),
+  reason: text().notNull(),
+  status: text().$type<'OPEN' | 'RESOLVED' | 'DISMISSED'>().notNull().default('OPEN'),
+  resolution: text(),
+  resolvedBy: uuid('resolved_by'),
+  resolvedAt: time('resolved_at'),
+  createdAt: time('created_at').notNull().defaultNow(),
+}, t => [
+  index('source_corrections_status').on(t.status, t.id),
+  uniqueIndex('source_corrections_open_once').on(t.reporterId, t.caseId).where(sql`${t.status} = 'OPEN'`),
+  check('source_corrections_status_check', sql`${t.status} in ('OPEN','RESOLVED','DISMISSED')`),
+]);
