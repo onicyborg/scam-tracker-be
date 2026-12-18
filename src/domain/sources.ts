@@ -1,0 +1,233 @@
+import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { type Actor, need, unknownPersona } from '../core/actor';
+import { AppError, parse } from '../core/errors';
+import { attachments, sourceCases, sourceCorrections, sourceTargets } from '../schema';
+import { audit, notify, type Context } from './context';
+import { normalizeIdentifier, providerLabel } from './reference';
+
+/**
+ * Public-source cases: scam warnings a Super Admin copied by hand from public posts, each backed by evidence
+ * such as a transfer receipt. They are not reports: nobody owns them, the checker shows them in their own block
+ * with the month and a short modus only, and anyone signed in can ask for a correction.
+ */
+const sourceKinds = ['BANK', 'WALLET', 'PHONE'] as const;
+const facebookHosts = /^(?:[a-z0-9-]+\.)*(?:facebook\.com|fb\.com|fb\.watch)$/i;
+
+const createInput = z.object({
+  source: z.literal('FACEBOOK_GROUP').default('FACEBOOK_GROUP'),
+  sourceUrl: z.string().trim().max(500).refine(value => {
+    if (!URL.canParse(value)) return false;
+    const url = new URL(value);
+    return url.protocol === 'https:' && facebookHosts.test(url.hostname);
+  }, 'Tautan harus ke unggahan Facebook (https).'),
+  postedOn: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Format bulan YYYY-MM.'),
+  modus: z.string().trim().min(3, 'Isi modus singkat.').max(120, 'Maksimal 120 karakter.'),
+  note: z.string().trim().max(1000).optional(),
+  evidenceIds: z.array(z.uuid()).min(1, 'Lampirkan minimal satu bukti.').max(6),
+  targets: z.array(z.object({ type: z.enum(sourceKinds), provider: z.string().max(40).optional(), value: z.string().max(40) }).strict())
+    .min(1, 'Isi minimal satu tujuan pembayaran atau nomor.').max(5),
+}).strict();
+
+const reasonInput = (min: number, message: string) => z.string().trim().min(min, message).max(2000);
+
+const monthOf = (day: string) => day.slice(0, 7);
+const addMonths = (day: string, months: number) => {
+  const date = new Date(day + 'T00:00:00Z');
+  date.setUTCMonth(date.getUTCMonth() + months);
+  return date.toISOString().slice(0, 10);
+};
+
+export function createSources(ctx: Context) {
+  const { db } = ctx;
+
+  async function targetsOf(caseIds: string[]) {
+    if (!caseIds.length) return new Map<string, (typeof sourceTargets.$inferSelect)[]>();
+    const rows = await db.select().from(sourceTargets).where(inArray(sourceTargets.caseId, caseIds)).orderBy(sourceTargets.id);
+    const map = new Map<string, typeof rows>();
+    for (const row of rows) map.set(row.caseId, [...(map.get(row.caseId) ?? []), row]);
+    return map;
+  }
+
+  const targetView = (t: typeof sourceTargets.$inferSelect) => ({
+    type: t.kind, provider: t.provider, providerLabel: providerLabel(t.kind, t.provider), identifier: t.identifier,
+  });
+
+  async function superAdmins() {
+    const { rows } = await ctx.vault.query<{ userId: string }>("SELECT user_id AS \"userId\" FROM identity_vault.staff_roles WHERE role = 'SUPER_ADMIN'");
+    return rows.map(r => r.userId);
+  }
+
+  return {
+    /** Active cases for one normalized identifier, shaped for the public checker. */
+    async lookup(kind: string, provider: string | null, identifier: string) {
+      if (!(sourceKinds as readonly string[]).includes(kind)) return [];
+      const rows = await db.selectDistinct({ c: sourceCases }).from(sourceTargets).innerJoin(sourceCases, eq(sourceCases.id, sourceTargets.caseId))
+        .where(and(eq(sourceTargets.kind, kind as typeof sourceKinds[number]),
+          provider ? eq(sourceTargets.provider, provider) : sql`${sourceTargets.provider} IS NULL`,
+          eq(sourceTargets.identifier, identifier), eq(sourceCases.status, 'ACTIVE')))
+        .orderBy(desc(sourceCases.id)).limit(10);
+      return rows.map(({ c }) => ({ id: c.id, source: c.source, postedMonth: monthOf(c.postedOn), modus: c.modus }));
+    },
+
+    async create(actorInput: Actor | null, body: unknown) {
+      const actor = need(actorInput, 'super');
+      const input = parse(createInput, body);
+      const targets = new Map<string, { kind: typeof sourceKinds[number]; provider: string | null; identifier: string }>();
+      input.targets.forEach((target, index) => {
+        try {
+          const normalized = normalizeIdentifier(target.type, target.provider ?? null, target.value);
+          targets.set([target.type, normalized.provider, normalized.identifier].join('|'),
+            { kind: target.type, provider: normalized.provider, identifier: normalized.identifier! });
+        } catch (error) {
+          const [field, message] = Object.entries((error instanceof AppError && error.details?.fieldErrors as Record<string, string>) || { value: 'Data tidak valid.' })[0];
+          throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { [`targets.${index}.${field}`]: message } });
+        }
+      });
+      const evidenceIds = [...new Set(input.evidenceIds)];
+      const files = await db.select().from(attachments).where(and(inArray(attachments.id, evidenceIds), eq(attachments.purpose, 'SOURCE')));
+      if (files.length !== evidenceIds.length) throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { evidenceIds: 'Bukti tidak ditemukan.' } });
+      if (files.some(f => f.scanStatus !== 'CLEAN')) throw new AppError(409, 'EVIDENCE_NOT_READY');
+      const [used] = await db.select({ id: sourceCases.id }).from(sourceCases).where(sql`${sourceCases.evidenceIds} && ARRAY[${sql.join(evidenceIds.map(e => sql`${e}`), sql`, `)}]::uuid[]`).limit(1);
+      if (used) throw new AppError(409, 'EVIDENCE_ALREADY_USED');
+      const postedOn = input.postedOn + '-01';
+      const created = await db.transaction(async tx => {
+        const [row] = await tx.insert(sourceCases).values({
+          source: input.source, sourceUrl: input.sourceUrl, postedOn, modus: input.modus, note: input.note || null,
+          evidenceIds, createdBy: actor.id, reviewAt: addMonths(postedOn, 12),
+        }).returning();
+        await tx.insert(sourceTargets).values([...targets.values()].map(t => ({ caseId: row.id, ...t })));
+        await audit(tx, actor.id, 'SOURCE_CASE_CREATED', 'SOURCE_CASE', row.id, null, { targets: targets.size, evidence: evidenceIds.length });
+        return row;
+      });
+      return this.detail(actor, created.id);
+    },
+
+    async list(actorInput: Actor | null, query: { status?: unknown; q?: unknown; cursor?: unknown }) {
+      need(actorInput, 'super');
+      const status = parse(z.enum(['ACTIVE', 'HIDDEN', 'REVIEW_DUE']).default('ACTIVE'), query.status);
+      const q = query.q ? parse(z.string().trim().max(40), query.q).replace(/[ .+-]/g, '') : '';
+      const cursor = query.cursor ? parse(z.uuid(), query.cursor) : undefined;
+      const rows = await db.select().from(sourceCases).where(and(
+        status === 'REVIEW_DUE' ? and(eq(sourceCases.status, 'ACTIVE'), sql`${sourceCases.reviewAt} <= current_date`) : eq(sourceCases.status, status),
+        cursor ? lt(sourceCases.id, cursor) : undefined,
+        q ? sql`EXISTS (SELECT 1 FROM source_targets t WHERE t.case_id = ${sourceCases.id} AND t.identifier LIKE ${'%' + q.replace(/[\\%_]/g, '\\$&') + '%'})` : undefined,
+      )).orderBy(desc(sourceCases.id)).limit(31);
+      const page = rows.slice(0, 30);
+      const targets = await targetsOf(page.map(r => r.id));
+      const open = page.length ? await db.select({ caseId: sourceCorrections.caseId, n: sql<number>`count(*)::int` }).from(sourceCorrections)
+        .where(and(inArray(sourceCorrections.caseId, page.map(r => r.id)), eq(sourceCorrections.status, 'OPEN'))).groupBy(sourceCorrections.caseId) : [];
+      const openBy = new Map(open.map(o => [o.caseId, o.n]));
+      return {
+        items: page.map(c => ({
+          id: c.id, source: c.source, postedMonth: monthOf(c.postedOn), modus: c.modus, status: c.status,
+          reviewDue: c.status === 'ACTIVE' && c.reviewAt <= new Date().toISOString().slice(0, 10),
+          targets: (targets.get(c.id) ?? []).map(targetView), openCorrections: openBy.get(c.id) ?? 0, createdAt: c.createdAt.toISOString(),
+        })),
+        nextCursor: rows.length > 30 ? page.at(-1)!.id : null,
+      };
+    },
+
+    async detail(actorInput: Actor | null, id: string) {
+      need(actorInput, 'super');
+      const [c] = await db.select().from(sourceCases).where(eq(sourceCases.id, parse(z.uuid(), id)));
+      if (!c) throw new AppError(404, 'SOURCE_CASE_NOT_FOUND');
+      const [targets, files, corrections] = await Promise.all([
+        targetsOf([c.id]),
+        db.select({ id: attachments.id, name: attachments.name, mime: attachments.mime }).from(attachments).where(inArray(attachments.id, c.evidenceIds)),
+        db.select().from(sourceCorrections).where(eq(sourceCorrections.caseId, c.id)).orderBy(desc(sourceCorrections.id)).limit(50),
+      ]);
+      const personas = await ctx.actors.personas([c.createdBy, ...corrections.map(r => r.reporterId)]);
+      return {
+        id: c.id, source: c.source, sourceUrl: c.sourceUrl, postedMonth: monthOf(c.postedOn), modus: c.modus, note: c.note,
+        status: c.status, hiddenReason: c.hiddenReason, reviewAt: c.reviewAt, createdAt: c.createdAt.toISOString(),
+        createdBy: personas.get(c.createdBy) ?? unknownPersona,
+        targets: (targets.get(c.id) ?? []).map(targetView),
+        evidence: c.evidenceIds.flatMap(eid => { const f = files.find(x => x.id === eid); return f ? [f] : []; }),
+        corrections: corrections.map(r => ({
+          id: r.id, reason: r.reason, status: r.status, resolution: r.resolution, createdAt: r.createdAt.toISOString(),
+          reporter: personas.get(r.reporterId) ?? unknownPersona,
+        })),
+      };
+    },
+
+    async setHidden(actorInput: Actor | null, id: string, body: unknown) {
+      const actor = need(actorInput, 'super');
+      const input = parse(z.object({ hidden: z.boolean(), reason: reasonInput(5, 'Tulis alasan minimal 5 karakter.') }).strict(), body);
+      const caseId = parse(z.uuid(), id);
+      await db.transaction(async tx => {
+        const [row] = await tx.update(sourceCases).set({ status: input.hidden ? 'HIDDEN' : 'ACTIVE', hiddenReason: input.hidden ? input.reason : null,
+          // Restoring after a review starts a fresh 12-month period.
+          ...(input.hidden ? {} : { reviewAt: addMonths(new Date().toISOString().slice(0, 10), 12) }), updatedAt: new Date() })
+          .where(eq(sourceCases.id, caseId)).returning({ id: sourceCases.id });
+        if (!row) throw new AppError(404, 'SOURCE_CASE_NOT_FOUND');
+        await audit(tx, actor.id, input.hidden ? 'SOURCE_CASE_HIDDEN' : 'SOURCE_CASE_RESTORED', 'SOURCE_CASE', caseId, input.reason);
+      });
+      return this.detail(actor, caseId);
+    },
+
+    /** Anyone signed in may say a public-source case is wrong; every Super Admin is told. */
+    async requestCorrection(actorInput: Actor | null, id: string, body: unknown) {
+      const actor = need(actorInput, 'member');
+      const input = parse(z.object({ reason: reasonInput(20, 'Jelaskan minimal 20 karakter agar bisa kami tinjau.') }).strict(), body);
+      await ctx.limit('source-correction', actor.id, 10, 3600);
+      const caseId = parse(z.uuid(), id);
+      const [c] = await db.select({ id: sourceCases.id }).from(sourceCases).where(and(eq(sourceCases.id, caseId), eq(sourceCases.status, 'ACTIVE')));
+      if (!c) throw new AppError(404, 'SOURCE_CASE_NOT_FOUND');
+      const admins = await superAdmins();
+      const row = await db.transaction(async tx => {
+        const [inserted] = await tx.insert(sourceCorrections).values({ caseId, reporterId: actor.id, reason: input.reason })
+          .onConflictDoNothing().returning({ id: sourceCorrections.id });
+        if (inserted) {
+          for (const admin of admins) {
+            await notify(tx, admin, 'SOURCE_CORRECTION', 'Permintaan koreksi info sumber publik', input.reason.slice(0, 120));
+          }
+        }
+        return inserted;
+      });
+      return { id: row?.id ?? null, received: true };
+    },
+
+    async corrections(actorInput: Actor | null, query: { status?: unknown }) {
+      need(actorInput, 'super');
+      const status = parse(z.enum(['OPEN', 'RESOLVED', 'DISMISSED']).default('OPEN'), query.status);
+      const rows = await db.select({ r: sourceCorrections, c: sourceCases }).from(sourceCorrections)
+        .innerJoin(sourceCases, eq(sourceCases.id, sourceCorrections.caseId))
+        .where(eq(sourceCorrections.status, status)).orderBy(desc(sourceCorrections.id)).limit(50);
+      const targets = await targetsOf([...new Set(rows.map(x => x.c.id))]);
+      const personas = await ctx.actors.personas(rows.map(x => x.r.reporterId));
+      return {
+        items: rows.map(({ r, c }) => ({
+          id: r.id, reason: r.reason, status: r.status, resolution: r.resolution, createdAt: r.createdAt.toISOString(),
+          reporter: personas.get(r.reporterId) ?? unknownPersona,
+          case: { id: c.id, modus: c.modus, status: c.status, postedMonth: monthOf(c.postedOn), targets: (targets.get(c.id) ?? []).map(targetView) },
+        })),
+      };
+    },
+
+    async resolveCorrection(actorInput: Actor | null, id: string, body: unknown) {
+      const actor = need(actorInput, 'super');
+      const input = parse(z.object({ action: z.enum(['HIDE_CASE', 'KEEP']), resolution: reasonInput(5, 'Tulis catatan minimal 5 karakter.') }).strict(), body);
+      const correctionId = parse(z.uuid(), id);
+      await db.transaction(async tx => {
+        const [row] = await tx.select().from(sourceCorrections).where(eq(sourceCorrections.id, correctionId)).for('update');
+        if (!row) throw new AppError(404, 'CORRECTION_NOT_FOUND');
+        if (row.status !== 'OPEN') throw new AppError(409, 'CORRECTION_CLOSED');
+        const hide = input.action === 'HIDE_CASE';
+        const now = new Date();
+        await tx.update(sourceCorrections).set({ status: hide ? 'RESOLVED' : 'DISMISSED', resolution: input.resolution, resolvedBy: actor.id, resolvedAt: now })
+          .where(eq(sourceCorrections.id, row.id));
+        if (hide) {
+          await tx.update(sourceCases).set({ status: 'HIDDEN', hiddenReason: 'Koreksi diterima: ' + input.resolution, updatedAt: now }).where(eq(sourceCases.id, row.caseId));
+          // Other open requests about the same case are settled by the same decision.
+          await tx.update(sourceCorrections).set({ status: 'RESOLVED', resolution: input.resolution, resolvedBy: actor.id, resolvedAt: now })
+            .where(and(eq(sourceCorrections.caseId, row.caseId), eq(sourceCorrections.status, 'OPEN')));
+        }
+        await audit(tx, actor.id, hide ? 'SOURCE_CORRECTION_ACCEPTED' : 'SOURCE_CORRECTION_DISMISSED', 'SOURCE_CASE', row.caseId, input.resolution, { correctionId: row.id });
+        await notify(tx, row.reporterId, 'SOURCE_CORRECTION_DECIDED', hide ? 'Koreksimu diterima' : 'Koreksimu sudah ditinjau',
+          hide ? 'Info sumber publik yang kamu laporkan sudah disembunyikan. ' + input.resolution : input.resolution);
+      });
+      return { ok: true };
+    },
+  };
+}

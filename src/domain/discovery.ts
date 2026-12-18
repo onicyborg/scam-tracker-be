@@ -7,6 +7,7 @@ import { intelItems, messages, reports } from '../schema';
 import type { Context } from './context';
 import { district, districts, mask, normalizeIdentifier, providerLabel } from './reference';
 import type { ReportService } from './reports';
+import type { createSources } from './sources';
 
 const checkInput = z.discriminatedUnion('type', [
   z.object({ type: z.literal('BANK'), provider: z.string().max(40), value: z.string().max(40) }).strict(),
@@ -15,7 +16,7 @@ const checkInput = z.discriminatedUnion('type', [
   z.object({ type: z.literal('QRIS'), payload: z.string().min(1).max(MAX_QRIS_BYTES) }).strict(),
 ]);
 
-export function createDiscovery(ctx: Context, reportService: ReportService) {
+export function createDiscovery(ctx: Context, reportService: ReportService, sources: ReturnType<typeof createSources>) {
   const { db } = ctx;
   return {
     async check(body: unknown) {
@@ -48,10 +49,12 @@ export function createDiscovery(ctx: Context, reportService: ReportService) {
         return { report: summary, match: { itemId: best.item.id, status: best.item.status, relation: best.item.relation, isPrimaryTarget: !!approved && best.item.relation === 'Tujuan pembayaran atau kontak pelaku' } };
       });
       const approvedReports = matches.filter(m => m.match.status === 'APPROVED').length;
+      // Curated public-source cases are a separate signal: they never change the report status or counts.
+      const publicSources = await sources.lookup(kind, normalized.provider, normalized.identifier!);
       return {
         status: !matches.length ? 'NO_REPORTS_FOUND' : approvedReports ? 'REPORTED' : 'MENTIONED',
         display: { type: kind, providerLabel: providerLabel(kind, normalized.provider), masked: mask(kind, normalized.identifier, normalized.label) },
-        reportCount: matches.length, approvedReportCount: approvedReports, matches,
+        reportCount: matches.length, approvedReportCount: approvedReports, matches, publicSources,
         disclaimer: 'Hasil ini berasal dari laporan pengguna dan bukan putusan. Belum ada laporan bukan jaminan transaksi aman.',
       };
     },
