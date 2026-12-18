@@ -9,6 +9,7 @@ import type { createModeration } from './domain/moderation';
 import { districts, reference } from './domain/reference';
 import type { ReportService } from './domain/reports';
 import type { createSitePreview } from './domain/site-preview';
+import type { createSources } from './domain/sources';
 
 export type Services = {
   actors: Actors;
@@ -19,6 +20,7 @@ export type Services = {
   moderation: ReturnType<typeof createModeration>;
   account: ReturnType<typeof createAccount>;
   sites: ReturnType<typeof createSitePreview>;
+  sources: ReturnType<typeof createSources>;
 };
 
 const actorOf = (res: Response) => res.locals.actor as Actor | null;
@@ -32,7 +34,7 @@ const send = (res: Response, file: { bytes: Buffer; mime: string; name: string }
 };
 
 export function apiRoutes(origin: string, services: Services, log: { error(data: object, message: string): void }) {
-  const { actors, reports, discovery, discussion, moderation, account, sites } = services;
+  const { actors, reports, discovery, discussion, moderation, account, sites, sources } = services;
   const router = Router();
 
   router.use((req, res, next) => {
@@ -127,6 +129,20 @@ export function apiRoutes(origin: string, services: Services, log: { error(data:
   router.get('/notifications', async (_req, res) => { res.json(await moderation.notifications(actorOf(res))); });
   router.post('/notifications/read', async (req, res) => { res.json(await moderation.markRead(actorOf(res), req.body)); });
 
+  router.post('/public-sources/:id/corrections', async (req, res) => {
+    res.status(201).json(await sources.requestCorrection(actorOf(res), String(req.params.id), req.body));
+  });
+  router.get('/admin/public-sources', async (req, res) => { res.json(await sources.list(actorOf(res), req.query)); });
+  router.post('/admin/public-sources', async (req, res) => { res.status(201).json(await sources.create(actorOf(res), req.body)); });
+  router.get('/admin/public-sources/corrections', async (req, res) => { res.json(await sources.corrections(actorOf(res), req.query)); });
+  router.post('/admin/public-sources/corrections/:id/resolve', async (req, res) => {
+    res.json(await sources.resolveCorrection(actorOf(res), String(req.params.id), req.body));
+  });
+  router.get('/admin/public-sources/:id', async (req, res) => { res.json(await sources.detail(actorOf(res), String(req.params.id))); });
+  router.post('/admin/public-sources/:id/visibility', async (req, res) => {
+    res.json(await sources.setHidden(actorOf(res), String(req.params.id), req.body));
+  });
+
   router.get('/admin/summary', async (_req, res) => { res.json(await moderation.summary(actorOf(res))); });
   router.get('/admin/flags', async (req, res) => { res.json(await moderation.queue(actorOf(res), req.query)); });
   router.post('/admin/flags/:id/resolve', async (req, res) => { res.json(await moderation.resolve(actorOf(res), String(req.params.id), req.body)); });
@@ -167,5 +183,11 @@ export const documentedRoutes = [
   ['post', '/admin/users/{publicId}/suspension', 'Suspend or lift'], ['post', '/admin/identity/{publicId}/access', 'Open private identity (Super Admin)'],
   ['get', '/admin/identity/unlock', 'Identity unlock status (Super Admin)'], ['post', '/admin/identity/unlock', 'Show real identity data for 30 minutes (Super Admin)'],
   ['delete', '/admin/identity/unlock', 'Hide real identity data again (Super Admin)'],
+  ['post', '/public-sources/{id}/corrections', 'Ask for a correction of a public-source case'],
+  ['get', '/admin/public-sources', 'List public-source cases (Super Admin)'], ['post', '/admin/public-sources', 'Add a public-source case (Super Admin)'],
+  ['get', '/admin/public-sources/corrections', 'Correction requests (Super Admin)'],
+  ['post', '/admin/public-sources/corrections/{id}/resolve', 'Decide a correction request (Super Admin)'],
+  ['get', '/admin/public-sources/{id}', 'Public-source case with source and evidence (Super Admin)'],
+  ['post', '/admin/public-sources/{id}/visibility', 'Hide or restore a public-source case (Super Admin)'],
   ['get', '/admin/staff', 'List staff (Super Admin)'], ['put', '/admin/staff/{publicId}', 'Grant, change or remove a staff role (Super Admin)'],
 ] as const;

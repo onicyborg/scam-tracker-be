@@ -119,7 +119,8 @@ export function createJobs(ctx: Context, scan: Scanner, appOrigin: string, log: 
     const stale = new Date(Date.now() - 2 * 86400_000);
     const orphans = await db.select({ id: attachments.id, key: attachments.storageKey }).from(attachments).where(and(isNull(attachments.reportId),
       lt(attachments.createdAt, stale), sql`NOT EXISTS (SELECT 1 FROM intel_items i WHERE i.attachment_id = ${attachments.id})`,
-      sql`NOT EXISTS (SELECT 1 FROM messages m WHERE m.attachment_id = ${attachments.id})`)).limit(100);
+      sql`NOT EXISTS (SELECT 1 FROM messages m WHERE m.attachment_id = ${attachments.id})`,
+      sql`NOT EXISTS (SELECT 1 FROM source_cases s WHERE ${attachments.id} = ANY(s.evidence_ids))`)).limit(100);
     for (const file of orphans) {
       if (file.key !== 'pending') await storage.remove(file.key).catch(() => undefined);
       await storage.remove('thumbs/' + file.id).catch(() => undefined);

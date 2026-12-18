@@ -143,6 +143,7 @@ export function createModeration(ctx: Context, reportService: ReportService) {
         hiddenReports: sql<number>`(select count(*) from reports where status = 'HIDDEN')::int`,
         pendingScans: sql<number>`(select count(*) from attachments where scan_status = 'PENDING')::int`,
         suspended: sql<number>`(select count(*) from suspensions where until is null or until > now())::int`,
+        sourceCorrections: sql<number>`(select count(*) from source_corrections where status = 'OPEN')::int`,
       }).from(sql`(select 1) as one`);
       const recent = await db.select().from(auditEvents).orderBy(desc(auditEvents.id)).limit(15);
       const personas = await ctx.actors.personas(recent.map(r => r.actorId));
