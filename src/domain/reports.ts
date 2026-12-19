@@ -131,7 +131,8 @@ export function createReportService(ctx: Context) {
         createdAt: r.createdAt.toISOString(), district: place && { code: place.code, name: place.name },
         author: personas.get(r.authorId) ?? unknownPersona,
         counts: { intel: count?.items ?? 0, proposals: count?.proposals ?? 0, messages: messageCounts.find(m => m.reportId === r.id)?.n ?? 0 },
-        targets: targets.filter(t => t.reportId === r.id).slice(0, 4).map(t => ({
+        // A public-source room lists only the numbers from the post; users' additions stay on the canvas.
+        targets: targets.filter(t => t.reportId === r.id && (r.kind === 'REPORT' || t.authorId === r.authorId)).slice(0, 4).map(t => ({
           kind: t.kind, providerLabel: providerLabel(t.kind, t.provider), display: mask(t.kind, t.identifier, t.label),
         })),
       };
@@ -393,10 +394,13 @@ export function createReportService(ctx: Context) {
       const code = await db.transaction(async tx => {
         const [item] = await tx.select().from(intelItems).where(eq(intelItems.id, itemId)).for('update');
         if (!item || item.authorId !== actor.id || item.kind === 'REPORT') throw new AppError(404, 'INTEL_NOT_FOUND');
-        if (item.status !== 'PROPOSED') throw new AppError(409, 'INTEL_ALREADY_DECIDED');
+        const [room] = await tx.select({ kind: reports.kind }).from(reports).where(eq(reports.id, item.reportId));
+        // In a public-source room information goes live at once, so its author may still take it back.
+        if (item.status !== 'PROPOSED' && !(room?.kind === 'PUBLIC_SOURCE' && item.status === 'APPROVED')) throw new AppError(409, 'INTEL_ALREADY_DECIDED');
         const [child] = await tx.select({ id: intelItems.id }).from(intelItems).where(eq(intelItems.parentId, item.id));
         if (child) throw new AppError(409, 'INTEL_HAS_CHILDREN', { message: 'Informasi ini sudah punya turunan.' });
         await tx.delete(intelItems).where(eq(intelItems.id, item.id));
+        if (item.status === 'APPROVED') await audit(tx, actor.id, 'INTEL_RETRACTED', 'INTEL', item.id, null, { kind: item.kind, reportId: item.reportId });
         const [report] = await tx.select({ code: reports.code }).from(reports).where(eq(reports.id, item.reportId));
         return report.code;
       });

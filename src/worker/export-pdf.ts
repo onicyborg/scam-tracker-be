@@ -61,7 +61,7 @@ export function renderReportPdf(data: ExportData): Promise<Buffer> {
       pdf.save().opacity(0.05).image(mark, (595.28 - 300) / 2, (H - 314) / 2, { width: 300 }).restore();
       pdf.image(wide, M, 30, { height: 22 });
       pdf.font('Helvetica').fontSize(7.5).fillColor(C.slate)
-        .text('DOKUMEN INFORMASI LAPORAN', M, 31, { width: W, align: 'right', characterSpacing: 0.8, lineBreak: false })
+        .text(data.source ? 'DOKUMEN INFO SUMBER PUBLIK' : 'DOKUMEN INFORMASI LAPORAN', M, 31, { width: W, align: 'right', characterSpacing: 0.8, lineBreak: false })
         .font('Helvetica-Bold').fontSize(9).fillColor(C.navy).text(data.code, M, 42, { width: W, align: 'right', lineBreak: false });
       pdf.moveTo(M, 62).lineTo(M + W, 62).lineWidth(1.2).strokeColor(C.tealBright).stroke();
       pdf.x = x; pdf.y = y;
@@ -144,7 +144,9 @@ export function renderReportPdf(data: ExportData): Promise<Buffer> {
 
     // Payment targets and contacts: the root's direct children with an identifier, as a table.
     const root = data.items.find(i => i.kind === 'REPORT');
-    const targets = data.items.filter(i => i.parentId === root?.id && i.kind !== 'LOCATION' && i.kind !== 'EVIDENCE' && i.kind !== 'NOTE' && i.kind !== 'PERSON');
+    // For a public-source room the table lists only the numbers from the post; users' additions stay in the canvas section.
+    const targets = data.items.filter(i => i.parentId === root?.id && i.kind !== 'LOCATION' && i.kind !== 'EVIDENCE' && i.kind !== 'NOTE' && i.kind !== 'PERSON'
+      && (!source || i.author === data.author));
     if (targets.length) {
       section('Tujuan pembayaran dan kontak pelaku', 'Nomor dan nama dicantumkan lengkap karena dokumen ini hanya untuk pengguna terverifikasi.');
       const cols = [{ label: 'Jenis', w: 96 }, { label: 'Penyedia', w: 88 }, { label: 'Nomor / alamat', w: 170 }, { label: 'Nama penerima / merchant', w: W - 354 }];
@@ -260,7 +262,7 @@ export function renderReportPdf(data: ExportData): Promise<Buffer> {
     const endTop = pdf.y;
     pdf.roundedRect(M, endTop, W, 46, 6).fill(C.soft);
     pdf.font('Helvetica-Bold').fontSize(9).fillColor(C.teal).text('Memeriksa keaslian dokumen', M + 12, endTop + 9, { width: W - 24 });
-    pdf.font('Helvetica').fontSize(8.5).fillColor(C.navy).text(`Buka ${data.url} untuk melihat versi terbaru laporan ini. Dokumen dibuat ${date(data.generatedAt)} atas permintaan ${data.requester}.`,
+    pdf.font('Helvetica').fontSize(8.5).fillColor(C.navy).text(`Buka ${data.url} untuk melihat versi terbaru ${data.source ? 'info' : 'laporan'} ini. Dokumen dibuat ${date(data.generatedAt)} atas permintaan ${data.requester}.`,
       M + 12, endTop + 22, { width: W - 24 });
 
     // Footer with page numbers on every page.

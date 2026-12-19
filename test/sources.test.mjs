@@ -135,6 +135,14 @@ test('each case has a room with discussion, canvas and export that never counts 
   assert.equal(walletCheck.body.status, 'NO_REPORTS_FOUND');
   const audit = await t.wiring.app.query("SELECT meta FROM audit_events WHERE action = 'INTEL_ADDED' AND target_id = $1", [added.body.id]);
   assert.equal(audit.rows[0].meta.agreeAccountable, true);
+  // The room summary lists only the numbers from the post, never users' additions.
+  const withAddition = await t.as(member).get('/api/v1/reports/' + code).expect(200);
+  assert.deepEqual(withAddition.body.targets.map(x => x.kind), ['BANK', 'PHONE']);
+  // Its author can still take back information that went live at once; other users cannot.
+  await t.as(owner).del('/api/v1/intel/' + added.body.id).expect(404);
+  await t.as(member).del('/api/v1/intel/' + added.body.id).expect(200);
+  const retracted = await t.wiring.app.query("SELECT 1 FROM audit_events WHERE action = 'INTEL_RETRACTED' AND target_id = $1", [added.body.id]);
+  assert.equal(retracted.rowCount, 1);
 
   // Discussion works as on a report; the room itself cannot be flagged as a report, its messages can.
   const message = await t.as(member).post(`/api/v1/reports/${code}/messages`, { body: 'Nomor ini juga menghubungi saya minggu lalu.', clientKey: '01890000-0000-7000-8000-000000000001' }).expect(201);
@@ -142,6 +150,8 @@ test('each case has a room with discussion, canvas and export that never counts 
   assert.equal(messages.body.items.length, 1);
   await t.as(member).post('/api/v1/flags', { kind: 'DISPUTE', targetType: 'REPORT', targetId: room.body.id, reason: 'Ini bukan laporan yang benar.' }).expect(404);
   await t.as(owner).post('/api/v1/flags', { kind: 'ABUSE', targetType: 'MESSAGE', targetId: message.body.id, reason: 'Pesan perlu ditinjau moderator.' }).expect(201);
+  const queue = await t.as(owner).get('/api/v1/admin/flags').expect(200);
+  assert.equal(queue.body.items.find(f => f.targetId === message.body.id).target.roomKind, 'PUBLIC_SOURCE');
 
   // The PDF carries the post link and the case evidence for verified members.
   const job = await t.as(member).post(`/api/v1/reports/${code}/exports`).expect(202);
