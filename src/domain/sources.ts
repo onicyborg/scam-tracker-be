@@ -1,15 +1,18 @@
 import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { type Actor, need, unknownPersona } from '../core/actor';
+import { type Actor, need, SOURCE_AUTHOR, unknownPersona } from '../core/actor';
 import { AppError, parse } from '../core/errors';
-import { attachments, sourceCases, sourceCorrections, sourceTargets } from '../schema';
-import { audit, notify, type Context } from './context';
+import { attachments, intelItems, reports, sourceCases, sourceCorrections, sourceTargets } from '../schema';
+import { audit, notify, type Context, type Tx } from './context';
 import { normalizeIdentifier, providerLabel } from './reference';
+import { newCode } from './reports';
 
 /**
  * Public-source cases: scam warnings a Super Admin copied by hand from public posts, each backed by evidence
  * such as a transfer receipt. They are not reports: nobody owns them, the checker shows them in their own block
  * with the month and a short modus only, and anyone signed in can ask for a correction.
+ * Each case also owns a room: a PUBLIC_SOURCE row in reports, so the discussion, canvas and PDF export of reports
+ * work unchanged. The room has no reporter (SOURCE_AUTHOR) and is never listed or counted as a report.
  */
 const sourceKinds = ['BANK', 'WALLET', 'PHONE'] as const;
 const facebookHosts = /^(?:[a-z0-9-]+\.)*(?:facebook\.com|fb\.com|fb\.watch)$/i;
@@ -32,6 +35,36 @@ const createInput = z.object({
 const reasonInput = (min: number, message: string) => z.string().trim().min(min, message).max(2000);
 
 const monthOf = (day: string) => day.slice(0, 7);
+export const SOURCE_RELATION = 'Tujuan pembayaran atau kontak yang disebut di unggahan';
+
+/** Creates the room of a new case: the case is the canvas root and each recorded number an approved child. */
+async function createRoom(tx: Tx, c: typeof sourceCases.$inferSelect, targets: { kind: string; provider: string | null; identifier: string }[]) {
+  let room: typeof reports.$inferSelect | undefined;
+  for (let attempt = 0; !room && attempt < 5; attempt++) {
+    [room] = await tx.insert(reports).values({
+      code: newCode(), authorId: SOURCE_AUTHOR, title: c.modus, category: 'LAINNYA', story: c.modus, kind: 'PUBLIC_SOURCE',
+      agreementVersion: 'PUBLIC_SOURCE', agreedAt: c.createdAt, idempotencyKey: c.id,
+    }).onConflictDoNothing().returning();
+  }
+  if (!room) throw new AppError(503, 'REPORT_CODE_UNAVAILABLE');
+  const decided = { status: 'APPROVED' as const, authorId: SOURCE_AUTHOR, decidedBy: SOURCE_AUTHOR, decidedAt: c.createdAt };
+  const [root] = await tx.insert(intelItems).values({ reportId: room.id, parentId: null, kind: 'REPORT', label: c.modus, ...decided }).returning();
+  for (const t of targets) {
+    await tx.insert(intelItems).values({ reportId: room.id, parentId: root.id, kind: t.kind, label: t.identifier, provider: t.provider,
+      identifier: t.identifier, relation: SOURCE_RELATION, ...decided });
+  }
+  await tx.update(sourceCases).set({ reportId: room.id }).where(eq(sourceCases.id, c.id));
+  return room;
+}
+
+/** Keeps the room's visibility in step with its case. */
+async function syncRoom(tx: Tx, caseId: string, hidden: boolean, reason: string | null) {
+  const [c] = await tx.select({ reportId: sourceCases.reportId }).from(sourceCases).where(eq(sourceCases.id, caseId));
+  if (!c?.reportId) return null;
+  const [room] = await tx.update(reports).set({ status: hidden ? 'HIDDEN' : 'PUBLISHED', hiddenReason: hidden ? reason : null, updatedAt: new Date() })
+    .where(eq(reports.id, c.reportId)).returning({ code: reports.code });
+  return room?.code ?? null;
+}
 const addMonths = (day: string, months: number) => {
   const date = new Date(day + 'T00:00:00Z');
   date.setUTCMonth(date.getUTCMonth() + months);
@@ -62,12 +95,13 @@ export function createSources(ctx: Context) {
     /** Active cases for one normalized identifier, shaped for the public checker. */
     async lookup(kind: string, provider: string | null, identifier: string) {
       if (!(sourceKinds as readonly string[]).includes(kind)) return [];
-      const rows = await db.selectDistinct({ c: sourceCases }).from(sourceTargets).innerJoin(sourceCases, eq(sourceCases.id, sourceTargets.caseId))
+      const rows = await db.selectDistinct({ c: sourceCases, code: reports.code }).from(sourceTargets).innerJoin(sourceCases, eq(sourceCases.id, sourceTargets.caseId))
+        .leftJoin(reports, eq(reports.id, sourceCases.reportId))
         .where(and(eq(sourceTargets.kind, kind as typeof sourceKinds[number]),
           provider ? eq(sourceTargets.provider, provider) : sql`${sourceTargets.provider} IS NULL`,
           eq(sourceTargets.identifier, identifier), eq(sourceCases.status, 'ACTIVE')))
         .orderBy(desc(sourceCases.id)).limit(10);
-      return rows.map(({ c }) => ({ id: c.id, source: c.source, postedMonth: monthOf(c.postedOn), modus: c.modus }));
+      return rows.map(({ c, code }) => ({ id: c.id, code, source: c.source, postedMonth: monthOf(c.postedOn), modus: c.modus }));
     },
 
     async create(actorInput: Actor | null, body: unknown) {
@@ -97,7 +131,8 @@ export function createSources(ctx: Context) {
           evidenceIds, createdBy: actor.id, reviewAt: addMonths(postedOn, 12),
         }).returning();
         await tx.insert(sourceTargets).values([...targets.values()].map(t => ({ caseId: row.id, ...t })));
-        await audit(tx, actor.id, 'SOURCE_CASE_CREATED', 'SOURCE_CASE', row.id, null, { targets: targets.size, evidence: evidenceIds.length });
+        const room = await createRoom(tx, row, [...targets.values()]);
+        await audit(tx, actor.id, 'SOURCE_CASE_CREATED', 'SOURCE_CASE', row.id, null, { targets: targets.size, evidence: evidenceIds.length, room: room.code });
         return row;
       });
       return this.detail(actor, created.id);
@@ -132,15 +167,16 @@ export function createSources(ctx: Context) {
       need(actorInput, 'super');
       const [c] = await db.select().from(sourceCases).where(eq(sourceCases.id, parse(z.uuid(), id)));
       if (!c) throw new AppError(404, 'SOURCE_CASE_NOT_FOUND');
-      const [targets, files, corrections] = await Promise.all([
+      const [targets, files, corrections, [room]] = await Promise.all([
         targetsOf([c.id]),
         db.select({ id: attachments.id, name: attachments.name, mime: attachments.mime }).from(attachments).where(inArray(attachments.id, c.evidenceIds)),
         db.select().from(sourceCorrections).where(eq(sourceCorrections.caseId, c.id)).orderBy(desc(sourceCorrections.id)).limit(50),
+        c.reportId ? db.select({ code: reports.code }).from(reports).where(eq(reports.id, c.reportId)) : [],
       ]);
       const personas = await ctx.actors.personas([c.createdBy, ...corrections.map(r => r.reporterId)]);
       return {
         id: c.id, source: c.source, sourceUrl: c.sourceUrl, postedMonth: monthOf(c.postedOn), modus: c.modus, note: c.note,
-        status: c.status, hiddenReason: c.hiddenReason, reviewAt: c.reviewAt, createdAt: c.createdAt.toISOString(),
+        status: c.status, hiddenReason: c.hiddenReason, reviewAt: c.reviewAt, createdAt: c.createdAt.toISOString(), roomCode: room?.code ?? null,
         createdBy: personas.get(c.createdBy) ?? unknownPersona,
         targets: (targets.get(c.id) ?? []).map(targetView),
         evidence: c.evidenceIds.flatMap(eid => { const f = files.find(x => x.id === eid); return f ? [f] : []; }),
@@ -162,7 +198,8 @@ export function createSources(ctx: Context) {
           .where(eq(sourceCases.id, caseId)).returning({ id: sourceCases.id });
         if (!row) throw new AppError(404, 'SOURCE_CASE_NOT_FOUND');
         await audit(tx, actor.id, input.hidden ? 'SOURCE_CASE_HIDDEN' : 'SOURCE_CASE_RESTORED', 'SOURCE_CASE', caseId, input.reason);
-      });
+        return syncRoom(tx, caseId, input.hidden, input.reason);
+      }).then(code => { if (code) ctx.emit(code, 'report'); });
       return this.detail(actor, caseId);
     },
 
@@ -209,6 +246,7 @@ export function createSources(ctx: Context) {
       const actor = need(actorInput, 'super');
       const input = parse(z.object({ action: z.enum(['HIDE_CASE', 'KEEP']), resolution: reasonInput(5, 'Tulis catatan minimal 5 karakter.') }).strict(), body);
       const correctionId = parse(z.uuid(), id);
+      let roomCode: string | null = null;
       await db.transaction(async tx => {
         const [row] = await tx.select().from(sourceCorrections).where(eq(sourceCorrections.id, correctionId)).for('update');
         if (!row) throw new AppError(404, 'CORRECTION_NOT_FOUND');
@@ -219,6 +257,7 @@ export function createSources(ctx: Context) {
           .where(eq(sourceCorrections.id, row.id));
         if (hide) {
           await tx.update(sourceCases).set({ status: 'HIDDEN', hiddenReason: 'Koreksi diterima: ' + input.resolution, updatedAt: now }).where(eq(sourceCases.id, row.caseId));
+          roomCode = await syncRoom(tx, row.caseId, true, 'Koreksi diterima: ' + input.resolution);
           // Other open requests about the same case are settled by the same decision.
           await tx.update(sourceCorrections).set({ status: 'RESOLVED', resolution: input.resolution, resolvedBy: actor.id, resolvedAt: now })
             .where(and(eq(sourceCorrections.caseId, row.caseId), eq(sourceCorrections.status, 'OPEN')));
@@ -227,6 +266,7 @@ export function createSources(ctx: Context) {
         await notify(tx, row.reporterId, 'SOURCE_CORRECTION_DECIDED', hide ? 'Koreksimu diterima' : 'Koreksimu sudah ditinjau',
           hide ? 'Info sumber publik yang kamu laporkan sudah disembunyikan. ' + input.resolution : input.resolution);
       });
+      if (roomCode) ctx.emit(roomCode, 'report');
       return { ok: true };
     },
   };

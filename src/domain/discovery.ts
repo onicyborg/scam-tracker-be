@@ -36,7 +36,7 @@ export function createDiscovery(ctx: Context, reportService: ReportService, sour
         .innerJoin(reports, eq(reports.id, intelItems.reportId))
         .where(and(eq(intelItems.kind, kind), normalized.provider ? eq(intelItems.provider, normalized.provider) : isNull(intelItems.provider),
           eq(intelItems.identifier, normalized.identifier!), isNull(intelItems.hiddenAt),
-          inArray(intelItems.status, ['APPROVED', 'PROPOSED']), eq(reports.status, 'PUBLISHED')))
+          inArray(intelItems.status, ['APPROVED', 'PROPOSED']), eq(reports.status, 'PUBLISHED'), eq(reports.kind, 'REPORT')))
         .orderBy(desc(reports.id)).limit(50);
       const byReport = new Map<string, typeof rows>();
       for (const row of rows) byReport.set(row.report.id, [...(byReport.get(row.report.id) ?? []), row]);
@@ -62,7 +62,7 @@ export function createDiscovery(ctx: Context, reportService: ReportService, sour
     async map(periodInput: unknown) {
       const period = parse(z.enum(['90d', 'all']).default('90d'), periodInput);
       const since = period === '90d' ? new Date(Date.now() - 90 * 86400_000) : undefined;
-      const scope = and(eq(reports.status, 'PUBLISHED'), since ? gte(reports.createdAt, since) : undefined);
+      const scope = and(eq(reports.status, 'PUBLISHED'), eq(reports.kind, 'REPORT'), since ? gte(reports.createdAt, since) : undefined);
       const located = await db.select({ code: intelItems.districtCode, count: sql<number>`count(distinct ${intelItems.reportId})::int` })
         .from(intelItems).innerJoin(reports, eq(reports.id, intelItems.reportId))
         .where(and(scope, eq(intelItems.kind, 'LOCATION'), eq(intelItems.status, 'APPROVED'), isNull(intelItems.hiddenAt)))
@@ -82,7 +82,7 @@ export function createDiscovery(ctx: Context, reportService: ReportService, sour
       if (!district(code)) throw new AppError(404, 'DISTRICT_NOT_FOUND');
       const since = period === '90d' ? new Date(Date.now() - 90 * 86400_000) : undefined;
       const rows = await db.selectDistinctOn([reports.id], { report: reports }).from(intelItems).innerJoin(reports, eq(reports.id, intelItems.reportId))
-        .where(and(eq(reports.status, 'PUBLISHED'), since ? gte(reports.createdAt, since) : undefined, eq(intelItems.kind, 'LOCATION'),
+        .where(and(eq(reports.status, 'PUBLISHED'), eq(reports.kind, 'REPORT'), since ? gte(reports.createdAt, since) : undefined, eq(intelItems.kind, 'LOCATION'),
           eq(intelItems.districtCode, code), eq(intelItems.status, 'APPROVED'), isNull(intelItems.hiddenAt)))
         .orderBy(desc(reports.id)).limit(30);
       return { items: await reportService.summaries(rows.map(r => r.report)) };
@@ -102,9 +102,10 @@ export function createDiscovery(ctx: Context, reportService: ReportService, sour
 
     async stats() {
       const [row] = await db.select({
-        reports: sql<number>`count(*) filter (where ${reports.status} = 'PUBLISHED')::int`,
+        reports: sql<number>`count(*) filter (where ${reports.status} = 'PUBLISHED' and ${reports.kind} = 'REPORT')::int`,
       }).from(reports);
-      const [intel] = await db.select({ n: sql<number>`count(*)::int` }).from(intelItems).where(and(isNull(intelItems.hiddenAt), sql`${intelItems.kind} <> 'REPORT'`));
+      const [intel] = await db.select({ n: sql<number>`count(*)::int` }).from(intelItems).innerJoin(reports, eq(reports.id, intelItems.reportId))
+        .where(and(isNull(intelItems.hiddenAt), sql`${intelItems.kind} <> 'REPORT'`, eq(reports.kind, 'REPORT')));
       return { reports: row.reports, intel: intel.n, districts: districts.length };
     },
   };

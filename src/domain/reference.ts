@@ -123,4 +123,4 @@ export function reference() {
   };
 }
 
-export const AGREEMENT_VERSION = '2026-12-15';
+export const AGREEMENT_VERSION = '2026-12-20';
