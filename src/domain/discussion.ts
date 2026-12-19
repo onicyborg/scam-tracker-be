@@ -105,7 +105,7 @@ export function createDiscussion(ctx: Context, reportService: ReportService) {
         }
         if (replyAuthor && replyAuthor !== actor.id) {
           await notify(tx, replyAuthor, 'MESSAGE_REPLY', 'Pesanmu dibalas', `${actor.alias} membalas pesanmu di laporan ${report.code}.`, report.code);
-        } else if (report.authorId !== actor.id) {
+        } else if (report.authorId !== actor.id && report.kind === 'REPORT') {
           await notify(tx, report.authorId, 'MESSAGE_NEW', 'Diskusi baru di laporanmu', `${actor.alias} menulis di laporan ${report.code}.`, report.code);
         }
         return inserted;

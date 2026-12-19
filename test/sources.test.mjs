@@ -63,7 +63,8 @@ test('the checker shows public-source cases apart from reports, without the sour
   assert.equal(bank.body.status, 'NO_REPORTS_FOUND');
   assert.equal(bank.body.reportCount, 0);
   assert.equal(bank.body.publicSources.length, 1);
-  assert.deepEqual(Object.keys(bank.body.publicSources[0]).sort(), ['id', 'modus', 'postedMonth', 'source']);
+  assert.deepEqual(Object.keys(bank.body.publicSources[0]).sort(), ['code', 'id', 'modus', 'postedMonth', 'source']);
+  assert.match(bank.body.publicSources[0].code, /^ST[2-9A-HJKMNP-Z]{6}$/);
   assert.equal(bank.body.publicSources[0].source, 'FACEBOOK_GROUP');
   assert.doesNotMatch(JSON.stringify(bank.body), /facebook\.com|Bukti transfer/);
   const phone = await t.as(null).post('/api/v1/checks', { type: 'PHONE', value: '087792378876' }).expect(200);
@@ -99,4 +100,63 @@ test('a correction request reaches every Super Admin, and accepting it hides the
   assert.equal(restored.body.status, 'ACTIVE');
   const again = await t.as(null).post('/api/v1/checks', { type: 'BANK', provider: 'bni', value: '2133228942' }).expect(200);
   assert.equal(again.body.publicSources.length, 1);
+});
+
+test('each case has a room with discussion, canvas and export that never counts as a report', async () => {
+  await t.verifyFully(member, '081234567803');
+  const check = await t.as(null).post('/api/v1/checks', { type: 'BANK', provider: 'bni', value: '2133228942' }).expect(200);
+  const { code } = check.body.publicSources[0];
+
+  // The room page: no reporter, no post link for the public, the case as the root and each number below it.
+  const room = await t.as(null).get('/api/v1/reports/' + code).expect(200);
+  assert.equal(room.body.kind, 'PUBLIC_SOURCE');
+  assert.equal(room.body.author.alias, 'sumber-publik');
+  assert.equal(room.body.publicSource.postedMonth, '2026-10');
+  assert.equal(room.body.publicSource.sourceUrl, null);
+  assert.doesNotMatch(JSON.stringify(room.body), /facebook\.com|Bukti transfer/);
+  assert.deepEqual(room.body.intel.map(i => [i.kind, i.status]), [['REPORT', 'APPROVED'], ['BANK', 'APPROVED'], ['PHONE', 'APPROVED']]);
+  const forOwner = await t.as(owner).get('/api/v1/reports/' + code).expect(200);
+  assert.match(forOwner.body.publicSource.sourceUrl, /facebook\.com/);
+
+  // Never listed, counted or matched as a report.
+  const list = await t.as(null).get('/api/v1/reports').expect(200);
+  assert.ok(!list.body.items.some(r => r.code === code));
+  const stats = await t.as(null).get('/api/v1/stats').expect(200);
+  assert.equal(stats.body.reports, 0);
+  assert.equal(stats.body.intel, 0);
+
+  // Canvas: a verified member's addition is published at once, but only after vouching for it.
+  const root = room.body.intel.find(i => i.kind === 'REPORT');
+  const wallet = { parentId: root.id, kind: 'WALLET', provider: 'dana', value: '081277770001', relation: 'Nomor DANA yang juga dipakai pelaku' };
+  await t.as(member).post(`/api/v1/reports/${code}/intel`, wallet).expect(422, /agreeAccountable/);
+  const added = await t.as(member).post(`/api/v1/reports/${code}/intel`, { ...wallet, agreeAccountable: true }).expect(201);
+  assert.equal(added.body.status, 'APPROVED');
+  const walletCheck = await t.as(null).post('/api/v1/checks', { type: 'WALLET', provider: 'dana', value: '081277770001' }).expect(200);
+  assert.equal(walletCheck.body.status, 'NO_REPORTS_FOUND');
+  const audit = await t.wiring.app.query("SELECT meta FROM audit_events WHERE action = 'INTEL_ADDED' AND target_id = $1", [added.body.id]);
+  assert.equal(audit.rows[0].meta.agreeAccountable, true);
+
+  // Discussion works as on a report; the room itself cannot be flagged as a report, its messages can.
+  const message = await t.as(member).post(`/api/v1/reports/${code}/messages`, { body: 'Nomor ini juga menghubungi saya minggu lalu.', clientKey: '01890000-0000-7000-8000-000000000001' }).expect(201);
+  const messages = await t.as(null).get(`/api/v1/reports/${code}/messages`).expect(200);
+  assert.equal(messages.body.items.length, 1);
+  await t.as(member).post('/api/v1/flags', { kind: 'DISPUTE', targetType: 'REPORT', targetId: room.body.id, reason: 'Ini bukan laporan yang benar.' }).expect(404);
+  await t.as(owner).post('/api/v1/flags', { kind: 'ABUSE', targetType: 'MESSAGE', targetId: message.body.id, reason: 'Pesan perlu ditinjau moderator.' }).expect(201);
+
+  // The PDF carries the post link and the case evidence for verified members.
+  const job = await t.as(member).post(`/api/v1/reports/${code}/exports`).expect(202);
+  await t.jobs.drain();
+  const file = await t.as(member).get(`/api/v1/exports/${job.body.id}/file`).buffer(true).parse((res, cb) => {
+    const chunks = []; res.on('data', c => chunks.push(c)); res.on('end', () => cb(null, Buffer.concat(chunks)));
+  }).expect(200);
+  assert.equal(file.body.subarray(0, 5).toString(), '%PDF-');
+  assert.ok(file.body.includes('facebook.com/groups/contoh-grup'));
+
+  // Hiding the case hides its room; restoring brings both back.
+  const caseId = check.body.publicSources[0].id;
+  await t.as(owner).post(`/api/v1/admin/public-sources/${caseId}/visibility`, { hidden: true, reason: 'Ditinjau ulang sementara.' }).expect(200);
+  await t.as(null).get('/api/v1/reports/' + code).expect(410);
+  await t.as(member).post(`/api/v1/reports/${code}/messages`, { body: 'Masih bisa?', clientKey: '01890000-0000-7000-8000-000000000002' }).expect(404);
+  await t.as(owner).post(`/api/v1/admin/public-sources/${caseId}/visibility`, { hidden: false, reason: 'Selesai ditinjau.' }).expect(200);
+  await t.as(null).get('/api/v1/reports/' + code).expect(200);
 });

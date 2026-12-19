@@ -15,7 +15,8 @@ export function createModeration(ctx: Context, reportService: ReportService) {
   async function resolveTarget(tx: Tx | typeof db, type: TargetType, id: string) {
     if (type === 'REPORT') {
       const [row] = await tx.select().from(reports).where(eq(reports.id, id));
-      return row && { reportId: row.id, code: row.code, authorId: row.authorId, hidden: row.status === 'HIDDEN', preview: row.title };
+      // A public-source room is not a report: it is corrected or hidden through its case, never flagged as a report.
+      return row && row.kind === 'REPORT' ? { reportId: row.id, code: row.code, authorId: row.authorId, hidden: row.status === 'HIDDEN', preview: row.title } : undefined;
     }
     if (type === 'MESSAGE') {
       const [row] = await tx.select({ m: messages, code: reports.code }).from(messages).innerJoin(reports, eq(reports.id, messages.reportId)).where(eq(messages.id, id));
@@ -139,8 +140,8 @@ export function createModeration(ctx: Context, reportService: ReportService) {
       const [row] = await db.select({
         openFlags: sql<number>`(select count(*) from flags where status = 'OPEN')::int`,
         disputes: sql<number>`(select count(*) from flags where status = 'OPEN' and kind = 'DISPUTE')::int`,
-        reportsToday: sql<number>`(select count(*) from reports where created_at > now() - interval '1 day')::int`,
-        hiddenReports: sql<number>`(select count(*) from reports where status = 'HIDDEN')::int`,
+        reportsToday: sql<number>`(select count(*) from reports where kind = 'REPORT' and created_at > now() - interval '1 day')::int`,
+        hiddenReports: sql<number>`(select count(*) from reports where kind = 'REPORT' and status = 'HIDDEN')::int`,
         pendingScans: sql<number>`(select count(*) from attachments where scan_status = 'PENDING')::int`,
         suspended: sql<number>`(select count(*) from suspensions where until is null or until > now())::int`,
         sourceCorrections: sql<number>`(select count(*) from source_corrections where status = 'OPEN')::int`,

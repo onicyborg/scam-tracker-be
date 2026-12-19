@@ -13,10 +13,16 @@ export type ExportData = {
   code: string; title: string; category: string; story: string; incidentDate: string | null; lossAmount: number | null;
   district: string | null; author: string; publishedAt: Date; generatedAt: Date; requester: string; url: string;
   items: ExportItem[]; evidence: { name: string; sha256: string | null; size: number; mime?: string; image?: Buffer | null }[];
+  /** Set for a public-source room: where the information was found. There is no reporter, story or loss. */
+  source?: { label: string; postedMonth: string; url: string } | null;
 };
 
 export const exportDisclaimer = 'Dokumen ini disusun dari laporan dan kontribusi pengguna ScamTracker. Isinya belum diverifikasi aparat ' +
   'dan bukan putusan hukum. Informasi berlabel "Usulan" belum disetujui pelapor atau moderator.';
+export const sourceDisclaimer = 'Dokumen ini disusun dari unggahan publik yang dicatat tim ScamTracker beserta tambahan informasi dari pengguna. ' +
+  'Ini bukan laporan langsung dari korban di ScamTracker, belum diverifikasi aparat, dan bukan putusan hukum. ' +
+  'Setiap tambahan informasi menjadi tanggung jawab pengguna yang menambahkannya.';
+const monthName = (month: string) => new Date(month + '-01T00:00:00Z').toLocaleDateString('id-ID', { timeZone: 'UTC', month: 'long', year: 'numeric' });
 
 // Brand colours from BRAND_IDENTITY.md.
 const C = { navy: '#0B1F2A', teal: '#0F766E', tealBright: '#0EA5A4', soft: '#D1F3F1', amber: '#F59E0B', slate: '#475569', border: '#E2E8F0',
@@ -37,7 +43,7 @@ export function renderReportPdf(data: ExportData): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const M = 48, TOP = 84, BOTTOM = 64;
     const pdf = new PDFDocument({ size: 'A4', margins: { top: TOP, bottom: BOTTOM, left: M, right: M }, bufferPages: true, autoFirstPage: false, info: {
-      Title: `ScamTracker ${data.code} - ${latin(data.title)}`, Author: 'ScamTracker', Subject: exportDisclaimer,
+      Title: `ScamTracker ${data.code} - ${latin(data.title)}`, Author: 'ScamTracker', Subject: data.source ? sourceDisclaimer : exportDisclaimer,
       CreationDate: data.generatedAt, ModDate: data.generatedAt,
     } });
     const chunks: Buffer[] = [];
@@ -90,17 +96,20 @@ export function renderReportPdf(data: ExportData): Promise<Buffer> {
     };
 
     // Title block.
-    text('LAPORAN DUGAAN PENIPUAN', { size: 8, color: C.teal, bold: true, characterSpacing: 1.2 });
+    const source = data.source;
+    text(source ? 'INFO DARI SUMBER PUBLIK' : 'LAPORAN DUGAAN PENIPUAN', { size: 8, color: C.teal, bold: true, characterSpacing: 1.2 });
     pdf.y += 4;
     text(data.title, { size: 20, bold: true, lineGap: 1 });
     pdf.y += 4;
-    text(`Diterbitkan ${date(data.publishedAt)} oleh ${data.author}`, { size: 9, color: C.slate });
+    text(source ? `Dicatat tim ScamTracker dari unggahan publik pada ${date(data.publishedAt)}` : `Diterbitkan ${date(data.publishedAt)} oleh ${data.author}`, { size: 9, color: C.slate });
     pdf.y += 12;
 
     // Key facts as a row of cards.
-    const facts: [string, string][] = [['Kode laporan', data.code], ['Kategori', data.category],
-      ['Tanggal kejadian', data.incidentDate ? day(data.incidentDate) : 'Tidak dicantumkan'],
-      ['Perkiraan kerugian', data.lossAmount !== null ? rupiah(data.lossAmount) : 'Tidak dicantumkan']];
+    const facts: [string, string][] = source
+      ? [['Kode', data.code], ['Sumber', source.label], ['Bulan unggahan', monthName(source.postedMonth)], ['Status', 'Info publik']]
+      : [['Kode laporan', data.code], ['Kategori', data.category],
+        ['Tanggal kejadian', data.incidentDate ? day(data.incidentDate) : 'Tidak dicantumkan'],
+        ['Perkiraan kerugian', data.lossAmount !== null ? rupiah(data.lossAmount) : 'Tidak dicantumkan']];
     const cardW = (W - 3 * 8) / 4;
     const cardTop = pdf.y;
     facts.forEach(([label, value], i) => {
@@ -112,20 +121,25 @@ export function renderReportPdf(data: ExportData): Promise<Buffer> {
     });
     pdf.y = cardTop + 58;
     if (data.district) { text('Lokasi kejadian: ', { size: 9, color: C.slate, continued: true }); pdf.font('Helvetica-Bold').fillColor(C.navy).text(latin(data.district)); }
-    text('Tautan laporan: ', { size: 9, color: C.slate, continued: true });
+    text(source ? 'Tautan halaman: ' : 'Tautan laporan: ', { size: 9, color: C.slate, continued: true });
     pdf.font('Helvetica').fillColor(C.teal).text(data.url, { link: data.url, underline: true });
+    if (source) {
+      text('Tautan unggahan sumber: ', { size: 9, color: C.slate, continued: true });
+      pdf.font('Helvetica').fillColor(C.teal).text(latin(source.url), { link: source.url, underline: true });
+    }
     pdf.y += 10;
 
     // Disclaimer.
+    const disclaimer = source ? sourceDisclaimer : exportDisclaimer;
     pdf.font('Helvetica').fontSize(8.5);
-    const noteH = pdf.heightOfString(exportDisclaimer, { width: W - 34 }) + 18;
+    const noteH = pdf.heightOfString(disclaimer, { width: W - 34 }) + 18;
     const noteTop = pdf.y;
     pdf.roundedRect(M, noteTop, W, noteH, 6).fillAndStroke(C.warnSurface, '#FCD34D');
     pdf.font('Helvetica-Bold').fontSize(11).fillColor(C.amber).text('!', M + 11, noteTop + 8, { lineBreak: false });
-    pdf.font('Helvetica').fontSize(8.5).fillColor(C.warnText).text(exportDisclaimer, M + 24, noteTop + 9, { width: W - 34 });
+    pdf.font('Helvetica').fontSize(8.5).fillColor(C.warnText).text(disclaimer, M + 24, noteTop + 9, { width: W - 34 });
     pdf.y = noteTop + noteH;
 
-    section('Kronologi kejadian', 'Ditulis oleh pelapor, dicantumkan apa adanya.');
+    section(source ? 'Modus' : 'Kronologi kejadian', source ? 'Ringkasan tim ScamTracker dari unggahan sumber.' : 'Ditulis oleh pelapor, dicantumkan apa adanya.');
     text(data.story, { size: 10, lineGap: 2.5, align: 'justify' });
 
     // Payment targets and contacts: the root's direct children with an identifier, as a table.

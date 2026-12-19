@@ -5,7 +5,7 @@ import type { Persona } from '../core/actor';
 import type { Context } from '../domain/context';
 import { notify } from '../domain/context';
 import { categories, district, intelKinds, providerLabel } from '../domain/reference';
-import { attachments, exportsTable, intelItems, reports } from '../schema';
+import { attachments, exportsTable, intelItems, reports, sourceCases } from '../schema';
 import { renderReportPdf } from './export-pdf';
 import { magicType, safeImage, stripVideoMetadata, thumbnail } from './files';
 
@@ -68,8 +68,13 @@ export function createJobs(ctx: Context, scan: Scanner, appOrigin: string, log: 
       const [report] = await db.select().from(reports).where(eq(reports.id, job.reportId));
       const items = await db.select().from(intelItems).where(and(eq(intelItems.reportId, report.id), isNull(intelItems.hiddenAt),
         sql`${intelItems.status} IN ('APPROVED', 'PROPOSED')`)).orderBy(asc(intelItems.createdAt));
-      const evidence = await db.select().from(attachments).where(and(eq(attachments.reportId, report.id), eq(attachments.purpose, 'EVIDENCE'),
-        eq(attachments.scanStatus, 'CLEAN'))).orderBy(asc(attachments.createdAt));
+      // A public-source room exports its case's post link and evidence (screenshots of the post), which the page keeps to Super Admins.
+      const [source] = report.kind === 'PUBLIC_SOURCE' ? await db.select().from(sourceCases).where(eq(sourceCases.reportId, report.id)) : [];
+      const evidence = source
+        ? (await db.select().from(attachments).where(and(inArray(attachments.id, source.evidenceIds), eq(attachments.scanStatus, 'CLEAN'))))
+          .sort((a, b) => source.evidenceIds.indexOf(a.id) - source.evidenceIds.indexOf(b.id))
+        : await db.select().from(attachments).where(and(eq(attachments.reportId, report.id), eq(attachments.purpose, 'EVIDENCE'),
+          eq(attachments.scanStatus, 'CLEAN'))).orderBy(asc(attachments.createdAt));
       const linkedIds = items.flatMap(i => i.attachmentId ? [i.attachmentId] : []);
       const linked = linkedIds.length ? await db.select().from(attachments).where(and(inArray(attachments.id, linkedIds), eq(attachments.scanStatus, 'CLEAN'))) : [];
       // pdfkit reads only JPEG and PNG; stored images are WebP, so each picture is re-encoded once, size-capped. At most 24 pictures.
@@ -93,7 +98,8 @@ export function createJobs(ctx: Context, scan: Scanner, appOrigin: string, log: 
         code: report.code, title: report.title, story: report.story, category: categories.find(c => c.code === report.category)?.label ?? report.category,
         incidentDate: report.incidentDate, lossAmount: report.lossAmount, district: district(report.districtCode)?.name ?? null,
         author: alias(report.authorId), publishedAt: report.createdAt, generatedAt: now, requester: alias(job.requesterId),
-        url: appOrigin + '/laporan/' + report.code,
+        url: appOrigin + (source ? '/sumber/' : '/laporan/') + report.code,
+        source: source ? { label: 'Grup Facebook', postedMonth: source.postedOn.slice(0, 7), url: source.sourceUrl } : null,
         items: items.map(i => ({
           id: i.id, parentId: i.parentId, kind: i.kind, kindLabel: intelKinds.find(k => k.code === i.kind)?.label ?? 'Laporan', label: i.label,
           provider: providerLabel(i.kind, i.provider), relation: i.relation, note: i.note, status: i.status, author: alias(i.authorId),
@@ -106,7 +112,8 @@ export function createJobs(ctx: Context, scan: Scanner, appOrigin: string, log: 
       await storage.put(key, pdf, 'application/pdf');
       await db.update(exportsTable).set({ status: 'READY', storageKey: key, finishedAt: now, expiresAt: new Date(now.getTime() + 86400_000) })
         .where(eq(exportsTable.id, id));
-      await notify(db, job.requesterId, 'EXPORT_READY', 'Dokumen PDF siap diunduh', `Dokumen laporan ${report.code} tersedia selama 24 jam.`, report.code);
+      await notify(db, job.requesterId, 'EXPORT_READY', 'Dokumen PDF siap diunduh',
+        `Dokumen ${source ? 'info sumber publik' : 'laporan'} ${report.code} tersedia selama 24 jam.`, report.code);
     } catch (error) {
       log.error({ exportId: id, message: String((error as Error)?.message ?? '').slice(0, 120) }, 'export attempt failed');
       if (job.attempts + 1 >= 3) await db.update(exportsTable).set({ status: 'FAILED', finishedAt: new Date() }).where(eq(exportsTable.id, id));
