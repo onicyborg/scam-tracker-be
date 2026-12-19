@@ -15,14 +15,15 @@ export function createModeration(ctx: Context, reportService: ReportService) {
   async function resolveTarget(tx: Tx | typeof db, type: TargetType, id: string) {
     if (type === 'REPORT') {
       const [row] = await tx.select().from(reports).where(eq(reports.id, id));
-      return row && { reportId: row.id, code: row.code, authorId: row.authorId, hidden: row.status === 'HIDDEN', preview: row.title };
+      // A public-source room is not a report: it is corrected or hidden through its case, never flagged as a report.
+      return row && row.kind === 'REPORT' ? { reportId: row.id, code: row.code, roomKind: row.kind, authorId: row.authorId, hidden: row.status === 'HIDDEN', preview: row.title } : undefined;
     }
     if (type === 'MESSAGE') {
-      const [row] = await tx.select({ m: messages, code: reports.code }).from(messages).innerJoin(reports, eq(reports.id, messages.reportId)).where(eq(messages.id, id));
-      return row && { reportId: row.m.reportId, code: row.code, authorId: row.m.authorId, hidden: !!row.m.hiddenAt, preview: row.m.body.slice(0, 280) || '(lampiran)' };
+      const [row] = await tx.select({ m: messages, code: reports.code, roomKind: reports.kind }).from(messages).innerJoin(reports, eq(reports.id, messages.reportId)).where(eq(messages.id, id));
+      return row && { reportId: row.m.reportId, code: row.code, roomKind: row.roomKind, authorId: row.m.authorId, hidden: !!row.m.hiddenAt, preview: row.m.body.slice(0, 280) || '(lampiran)' };
     }
-    const [row] = await tx.select({ i: intelItems, code: reports.code }).from(intelItems).innerJoin(reports, eq(reports.id, intelItems.reportId)).where(eq(intelItems.id, id));
-    return row && row.i.kind !== 'REPORT' ? { reportId: row.i.reportId, code: row.code, authorId: row.i.authorId, hidden: !!row.i.hiddenAt, preview: row.i.label + (row.i.relation ? ' — ' + row.i.relation : '') } : undefined;
+    const [row] = await tx.select({ i: intelItems, code: reports.code, roomKind: reports.kind }).from(intelItems).innerJoin(reports, eq(reports.id, intelItems.reportId)).where(eq(intelItems.id, id));
+    return row && row.i.kind !== 'REPORT' ? { reportId: row.i.reportId, code: row.code, roomKind: row.roomKind, authorId: row.i.authorId, hidden: !!row.i.hiddenAt, preview: row.i.label + (row.i.relation ? ' — ' + row.i.relation : '') } : undefined;
   }
 
   async function setHidden(tx: Tx, actor: Actor, type: TargetType, id: string, hidden: boolean, reason: string) {
@@ -78,7 +79,7 @@ export function createModeration(ctx: Context, reportService: ReportService) {
         items: items.map(({ flag, target }) => ({
           id: flag.id, kind: flag.kind, targetType: flag.targetType, targetId: flag.targetId, reason: flag.reason, status: flag.status,
           resolution: flag.resolution, createdAt: flag.createdAt.toISOString(), reporter: personas.get(flag.reporterId) ?? unknownPersona,
-          target: target ? { code: target.code, preview: target.preview, hidden: target.hidden, author: personas.get(target.authorId) ?? unknownPersona } : null,
+          target: target ? { code: target.code, roomKind: target.roomKind, preview: target.preview, hidden: target.hidden, author: personas.get(target.authorId) ?? unknownPersona } : null,
         })),
         nextCursor: rows.length > 30 ? rows[29].id : null,
       };
@@ -139,8 +140,8 @@ export function createModeration(ctx: Context, reportService: ReportService) {
       const [row] = await db.select({
         openFlags: sql<number>`(select count(*) from flags where status = 'OPEN')::int`,
         disputes: sql<number>`(select count(*) from flags where status = 'OPEN' and kind = 'DISPUTE')::int`,
-        reportsToday: sql<number>`(select count(*) from reports where created_at > now() - interval '1 day')::int`,
-        hiddenReports: sql<number>`(select count(*) from reports where status = 'HIDDEN')::int`,
+        reportsToday: sql<number>`(select count(*) from reports where kind = 'REPORT' and created_at > now() - interval '1 day')::int`,
+        hiddenReports: sql<number>`(select count(*) from reports where kind = 'REPORT' and status = 'HIDDEN')::int`,
         pendingScans: sql<number>`(select count(*) from attachments where scan_status = 'PENDING')::int`,
         suspended: sql<number>`(select count(*) from suspensions where until is null or until > now())::int`,
         sourceCorrections: sql<number>`(select count(*) from source_corrections where status = 'OPEN')::int`,

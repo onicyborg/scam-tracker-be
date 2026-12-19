@@ -56,6 +56,7 @@ export function createActors(auth: Auth, vault: Pool, app: Pool) {
       `SELECT id, public_id AS "publicId", name AS alias, avatar_seed AS "avatarSeed", avatar_color AS "avatarColor"
        FROM identity_vault.users WHERE id = ANY($1::uuid[])`, [list]);
     for (const { id, ...persona } of rows) map.set(id, persona);
+    if (list.includes(SOURCE_AUTHOR)) map.set(SOURCE_AUTHOR, sourcePersona);
     return map;
   }
 
@@ -71,6 +72,10 @@ export function createActors(auth: Auth, vault: Pool, app: Pool) {
 export type Actors = ReturnType<typeof createActors>;
 
 export const unknownPersona: Persona = { publicId: '00000000-0000-4000-8000-000000000000', alias: 'akun-dihapus', avatarSeed: '0', avatarColor: 'slate' };
+
+/** Author of every public-source room and its seed information: the case belongs to no member. */
+export const SOURCE_AUTHOR = '00000000-0000-4000-8000-000000000001';
+export const sourcePersona: Persona = { publicId: SOURCE_AUTHOR, alias: 'sumber-publik', avatarSeed: 'sumber-publik', avatarColor: 'slate' };
 
 /** Requirement gates used by every mutating route. */
 export function need(actor: Actor | null, requirement: 'member' | 'verified' | 'staff' | 'super'): Actor {

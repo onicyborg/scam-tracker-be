@@ -16,6 +16,8 @@ export const reports = pgTable('reports', {
   lossAmount: bigint('loss_amount', { mode: 'number' }),
   districtCode: text('district_code'),
   status: text().$type<'PUBLISHED' | 'HIDDEN' | 'WITHDRAWN'>().notNull().default('PUBLISHED'),
+  /** PUBLIC_SOURCE rows are the discussion and canvas room of a public-source case: never counted or listed as a report. */
+  kind: text().$type<'REPORT' | 'PUBLIC_SOURCE'>().notNull().default('REPORT'),
   agreementVersion: text('agreement_version').notNull(),
   agreedAt: time('agreed_at').notNull(),
   idempotencyKey: uuid('idempotency_key').notNull(),
@@ -27,6 +29,7 @@ export const reports = pgTable('reports', {
   index('reports_author').on(t.authorId, t.id),
   uniqueIndex('reports_author_idempotency').on(t.authorId, t.idempotencyKey),
   check('reports_status', sql`${t.status} in ('PUBLISHED','HIDDEN','WITHDRAWN')`),
+  check('reports_kind', sql`${t.kind} in ('REPORT','PUBLIC_SOURCE')`),
   check('reports_loss', sql`${t.lossAmount} is null or ${t.lossAmount} >= 0`),
 ]);
 
@@ -179,6 +182,8 @@ export const sourceCases = pgTable('source_cases', {
   status: text().$type<'ACTIVE' | 'HIDDEN'>().notNull().default('ACTIVE'),
   hiddenReason: text('hidden_reason'),
   createdBy: uuid('created_by').notNull(),
+  /** The room (a PUBLIC_SOURCE row in reports) that holds this case's discussion and canvas. */
+  reportId: uuid('report_id').unique().references(() => reports.id),
   reviewAt: date('review_at').notNull(),
   createdAt: time('created_at').notNull().defaultNow(),
   updatedAt: time('updated_at').notNull().defaultNow(),

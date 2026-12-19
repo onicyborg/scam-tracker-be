@@ -3,12 +3,12 @@ import { and, asc, desc, eq, ilike, inArray, isNull, lt, ne, or, sql } from 'dri
 import { z } from 'zod';
 import { type Actor, need, unknownPersona } from '../core/actor';
 import { AppError, parse } from '../core/errors';
-import { attachments, intelItems, messages, reports } from '../schema';
+import { attachments, intelItems, messages, reports, sourceCases } from '../schema';
 import { audit, notify, type Context, type Tx } from './context';
 import { AGREEMENT_VERSION, categories, district, intelKinds, mask, maskName, normalizeIdentifier, providerLabel, type Normalized } from './reference';
 
 const alphabet = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
-const newCode = () => 'ST' + Array.from({ length: 6 }, () => alphabet[randomInt(alphabet.length)]).join('');
+export const newCode = () => 'ST' + Array.from({ length: 6 }, () => alphabet[randomInt(alphabet.length)]).join('');
 export const codeSchema = z.string().regex(/^ST[2-9A-HJKMNP-Z]{6}$/, 'Kode laporan tidak valid.');
 
 const identifierKinds = ['BANK', 'WALLET', 'QRIS', 'PHONE', 'WEBSITE', 'SOCIAL'] as const;
@@ -62,6 +62,8 @@ export const intelInput = z.object({
   note: z.string().trim().max(1000).nullish(),
   sourceMessageId: z.uuid().nullish(),
   attachmentId: z.uuid().nullish(),
+  /** Required on public-source rooms, where additions are published at once: the contributor vouches for them. */
+  agreeAccountable: z.boolean().optional(),
 }).strict();
 
 type ReportRow = typeof reports.$inferSelect;
@@ -129,7 +131,8 @@ export function createReportService(ctx: Context) {
         createdAt: r.createdAt.toISOString(), district: place && { code: place.code, name: place.name },
         author: personas.get(r.authorId) ?? unknownPersona,
         counts: { intel: count?.items ?? 0, proposals: count?.proposals ?? 0, messages: messageCounts.find(m => m.reportId === r.id)?.n ?? 0 },
-        targets: targets.filter(t => t.reportId === r.id).slice(0, 4).map(t => ({
+        // A public-source room lists only the numbers from the post; users' additions stay on the canvas.
+        targets: targets.filter(t => t.reportId === r.id && (r.kind === 'REPORT' || t.authorId === r.authorId)).slice(0, 4).map(t => ({
           kind: t.kind, providerLabel: providerLabel(t.kind, t.provider), display: mask(t.kind, t.identifier, t.label),
         })),
       };
@@ -145,7 +148,7 @@ export function createReportService(ctx: Context) {
     findReport, visibleReport, summaries,
 
     async list(query: { cursor?: string; q?: string; category?: string; author?: string }) {
-      const filters = [eq(reports.status, 'PUBLISHED')];
+      const filters = [eq(reports.status, 'PUBLISHED'), eq(reports.kind, 'REPORT')];
       if (query.cursor) filters.push(lt(reports.id, parse(z.uuid(), query.cursor)));
       if (query.category) filters.push(eq(reports.category, query.category));
       if (query.author) filters.push(eq(reports.authorId, query.author));
@@ -183,7 +186,7 @@ export function createReportService(ctx: Context) {
         identifiers.length ? db.selectDistinct({ kind: intelItems.kind, provider: intelItems.provider, identifier: intelItems.identifier, reportId: intelItems.reportId, loss: reports.lossAmount })
           .from(intelItems).innerJoin(reports, eq(reports.id, intelItems.reportId))
           .where(and(inArray(intelItems.identifier, identifiers), ne(intelItems.reportId, report.id), eq(intelItems.status, 'APPROVED'),
-            isNull(intelItems.hiddenAt), eq(reports.status, 'PUBLISHED'))).limit(5000) : [],
+            isNull(intelItems.hiddenAt), eq(reports.status, 'PUBLISHED'), eq(reports.kind, 'REPORT'))).limit(5000) : [],
       ]);
       const seen = new Map<string, Seen>();
       for (const row of others) {
@@ -193,8 +196,14 @@ export function createReportService(ctx: Context) {
       }
       const reveal = !!actor?.emailVerified;
       const isAuthor = actor?.id === report.authorId;
+      const isSource = report.kind === 'PUBLIC_SOURCE';
+      const [source] = isSource ? await db.select({ id: sourceCases.id, source: sourceCases.source, postedOn: sourceCases.postedOn, sourceUrl: sourceCases.sourceUrl })
+        .from(sourceCases).where(eq(sourceCases.reportId, report.id)) : [];
       return {
-        ...summary, id: report.id, story: report.story, incidentDate: report.incidentDate, lossAmount: report.lossAmount,
+        ...summary, kind: report.kind, id: report.id, story: report.story,
+        // The post link stays with Super Admins on the page; verified members get it in the PDF export.
+        publicSource: source ? { caseId: source.id, source: source.source, postedMonth: source.postedOn.slice(0, 7),
+          sourceUrl: actor?.staffRole === 'SUPER_ADMIN' ? source.sourceUrl : null } : null, incidentDate: report.incidentDate, lossAmount: report.lossAmount,
         hiddenReason: report.status === 'HIDDEN' ? report.hiddenReason : null,
         agreementVersion: report.agreementVersion, updatedAt: report.updatedAt.toISOString(),
         evidence, intel: items.map(item => itemView(item, personas, reveal, new Map(files.map(f => [f.id, f])), seen)),
@@ -202,7 +211,7 @@ export function createReportService(ctx: Context) {
           signedIn: true, level: actor.level, isAuthor, staff,
           canChat: actor.emailVerified && !actor.suspended && report.status === 'PUBLISHED',
           canPropose: actor.level === 'VERIFIED' && !actor.suspended && report.status === 'PUBLISHED',
-          canDecide: (isAuthor && !actor.suspended) || staff,
+          canDecide: (isAuthor && !isSource && !actor.suspended) || staff,
           canExport: actor.level === 'VERIFIED' || staff,
         } : { signedIn: false, level: 'GUEST', isAuthor: false, staff: false, canChat: false, canPropose: false, canDecide: false, canExport: false },
       };
@@ -297,9 +306,14 @@ export function createReportService(ctx: Context) {
           : normalizeIdentifier(input.kind, input.provider, input.value);
       if (input.kind === 'EVIDENCE' && !input.attachmentId) throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { attachmentId: 'Lampirkan berkas bukti.' } });
       await ctx.limit('intel', actor.id, 30, 3600);
+      let isSource = false;
       const item = await db.transaction(async tx => {
         const report = await findReport(code, tx, true);
         if (!report || report.status !== 'PUBLISHED') throw new AppError(404, 'REPORT_NOT_FOUND');
+        isSource = report.kind === 'PUBLIC_SOURCE';
+        if (isSource && input.agreeAccountable !== true) {
+          throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { agreeAccountable: 'Setujui bahwa informasi ini bisa kamu pertanggungjawabkan.' } });
+        }
         const [parent] = await tx.select().from(intelItems).where(and(eq(intelItems.id, input.parentId), eq(intelItems.reportId, report.id)));
         if (!parent || parent.hiddenAt || parent.status === 'REJECTED') {
           throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { parentId: 'Informasi induk tidak tersedia.' } });
@@ -324,7 +338,8 @@ export function createReportService(ctx: Context) {
             throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { attachmentId: 'Lampiran tidak tersedia.' } });
           }
         }
-        const owner = actor.id === report.authorId || !!actor.staffRole;
+        // Public-source rooms have no reporter to review additions, so they are published at once on the contributor's word.
+        const owner = actor.id === report.authorId || !!actor.staffRole || isSource;
         const now = new Date();
         const row = await insertItem(tx, {
           reportId: report.id, parentId: parent.id, kind: input.kind, label: normalized.label, provider: normalized.provider,
@@ -337,7 +352,7 @@ export function createReportService(ctx: Context) {
         });
         if (!owner) await notify(tx, report.authorId, 'INTEL_PROPOSED', 'Usulan informasi baru',
           `${actor.alias} mengusulkan "${normalized.label.slice(0, 60)}" di laporan ${report.code}.`, report.code);
-        await audit(tx, actor.id, 'INTEL_ADDED', 'INTEL', row.id, null, { status: row.status });
+        await audit(tx, actor.id, 'INTEL_ADDED', 'INTEL', row.id, null, isSource ? { status: row.status, agreeAccountable: true, agreementVersion: AGREEMENT_VERSION } : { status: row.status });
         return row;
       });
       ctx.emit(code, 'intel');
@@ -379,10 +394,13 @@ export function createReportService(ctx: Context) {
       const code = await db.transaction(async tx => {
         const [item] = await tx.select().from(intelItems).where(eq(intelItems.id, itemId)).for('update');
         if (!item || item.authorId !== actor.id || item.kind === 'REPORT') throw new AppError(404, 'INTEL_NOT_FOUND');
-        if (item.status !== 'PROPOSED') throw new AppError(409, 'INTEL_ALREADY_DECIDED');
+        const [room] = await tx.select({ kind: reports.kind }).from(reports).where(eq(reports.id, item.reportId));
+        // In a public-source room information goes live at once, so its author may still take it back.
+        if (item.status !== 'PROPOSED' && !(room?.kind === 'PUBLIC_SOURCE' && item.status === 'APPROVED')) throw new AppError(409, 'INTEL_ALREADY_DECIDED');
         const [child] = await tx.select({ id: intelItems.id }).from(intelItems).where(eq(intelItems.parentId, item.id));
         if (child) throw new AppError(409, 'INTEL_HAS_CHILDREN', { message: 'Informasi ini sudah punya turunan.' });
         await tx.delete(intelItems).where(eq(intelItems.id, item.id));
+        if (item.status === 'APPROVED') await audit(tx, actor.id, 'INTEL_RETRACTED', 'INTEL', item.id, null, { kind: item.kind, reportId: item.reportId });
         const [report] = await tx.select({ code: reports.code }).from(reports).where(eq(reports.id, item.reportId));
         return report.code;
       });
