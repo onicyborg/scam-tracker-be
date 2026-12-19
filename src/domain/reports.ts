@@ -352,7 +352,7 @@ export function createReportService(ctx: Context) {
         });
         if (!owner) await notify(tx, report.authorId, 'INTEL_PROPOSED', 'Usulan informasi baru',
           `${actor.alias} mengusulkan "${normalized.label.slice(0, 60)}" di laporan ${report.code}.`, report.code);
-        await audit(tx, actor.id, 'INTEL_ADDED', 'INTEL', row.id, null, isSource ? { status: row.status, agreeAccountable: true } : { status: row.status });
+        await audit(tx, actor.id, 'INTEL_ADDED', 'INTEL', row.id, null, isSource ? { status: row.status, agreeAccountable: true, agreementVersion: AGREEMENT_VERSION } : { status: row.status });
         return row;
       });
       ctx.emit(code, 'intel');

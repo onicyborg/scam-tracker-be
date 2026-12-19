@@ -135,6 +135,7 @@ test('each case has a room with discussion, canvas and export that never counts 
   assert.equal(walletCheck.body.status, 'NO_REPORTS_FOUND');
   const audit = await t.wiring.app.query("SELECT meta FROM audit_events WHERE action = 'INTEL_ADDED' AND target_id = $1", [added.body.id]);
   assert.equal(audit.rows[0].meta.agreeAccountable, true);
+  assert.match(audit.rows[0].meta.agreementVersion, /^\d{4}-\d{2}-\d{2}$/);
   // The room summary lists only the numbers from the post, never users' additions.
   const withAddition = await t.as(member).get('/api/v1/reports/' + code).expect(200);
   assert.deepEqual(withAddition.body.targets.map(x => x.kind), ['BANK', 'PHONE']);
