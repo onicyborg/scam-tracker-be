@@ -2,6 +2,7 @@ import { and, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { type Actor, need, unknownPersona } from '../core/actor';
 import { AppError, parse } from '../core/errors';
+import { paged, paging } from '../core/paging';
 import { attachments, auditEvents, exportsTable, flags, intelItems, messages, notifications, reports, suspensions } from '../schema';
 import { audit, notify, type Context, type Tx } from './context';
 import type { ReportService } from './reports';
@@ -68,21 +69,24 @@ export function createModeration(ctx: Context, reportService: ReportService) {
       return { id: row?.id ?? null, received: true };
     },
 
-    async queue(actorInput: Actor | null, query: { status?: unknown; cursor?: unknown }) {
+    async queue(actorInput: Actor | null, query: { status?: unknown; kind?: unknown; targetType?: unknown; cursor?: unknown; page?: unknown; pageSize?: unknown }) {
       need(actorInput, 'staff');
       const status = parse(z.enum(['OPEN', 'RESOLVED', 'DISMISSED']).default('OPEN'), query.status);
-      const cursor = query.cursor ? parse(z.uuid(), query.cursor) : undefined;
-      const rows = await db.select().from(flags).where(and(eq(flags.status, status), cursor ? lt(flags.id, cursor) : undefined)).orderBy(desc(flags.id)).limit(31);
-      const items = await Promise.all(rows.slice(0, 30).map(async f => ({ flag: f, target: await resolveTarget(db, f.targetType, f.targetId) })));
+      const kind = query.kind ? parse(z.enum(['ABUSE', 'DISPUTE']), query.kind) : undefined;
+      const targetType = query.targetType ? parse(z.enum(targetTypes), query.targetType) : undefined;
+      const p = paging(query);
+      const where = and(eq(flags.status, status), kind ? eq(flags.kind, kind) : undefined, targetType ? eq(flags.targetType, targetType) : undefined);
+      const [rows, [{ total }]] = await Promise.all([
+        db.select().from(flags).where(and(where, p.cursor ? lt(flags.id, p.cursor) : undefined)).orderBy(desc(flags.id)).limit(p.pageSize + 1).offset(p.offset),
+        db.select({ total: sql<number>`count(*)::int` }).from(flags).where(where),
+      ]);
+      const items = await Promise.all(rows.slice(0, p.pageSize).map(async f => ({ flag: f, target: await resolveTarget(db, f.targetType, f.targetId) })));
       const personas = await ctx.actors.personas(items.flatMap(i => [i.flag.reporterId, i.target?.authorId].filter((x): x is string => !!x)));
-      return {
-        items: items.map(({ flag, target }) => ({
-          id: flag.id, kind: flag.kind, targetType: flag.targetType, targetId: flag.targetId, reason: flag.reason, status: flag.status,
-          resolution: flag.resolution, createdAt: flag.createdAt.toISOString(), reporter: personas.get(flag.reporterId) ?? unknownPersona,
-          target: target ? { code: target.code, roomKind: target.roomKind, preview: target.preview, hidden: target.hidden, author: personas.get(target.authorId) ?? unknownPersona } : null,
-        })),
-        nextCursor: rows.length > 30 ? rows[29].id : null,
-      };
+      return paged(rows, p, total, items.map(({ flag, target }) => ({
+        id: flag.id, kind: flag.kind, targetType: flag.targetType, targetId: flag.targetId, reason: flag.reason, status: flag.status,
+        resolution: flag.resolution, createdAt: flag.createdAt.toISOString(), reporter: personas.get(flag.reporterId) ?? unknownPersona,
+        target: target ? { code: target.code, roomKind: target.roomKind, preview: target.preview, hidden: target.hidden, author: personas.get(target.authorId) ?? unknownPersona } : null,
+      })));
     },
 
     async resolve(actorInput: Actor | null, id: string, body: unknown) {
@@ -152,11 +156,17 @@ export function createModeration(ctx: Context, reportService: ReportService) {
         createdAt: r.createdAt.toISOString(), actor: personas.get(r.actorId) ?? unknownPersona })) };
     },
 
-    async notifications(actorInput: Actor | null) {
+    async notifications(actorInput: Actor | null, query: { unread?: unknown; page?: unknown; pageSize?: unknown } = {}) {
       const actor = need(actorInput, 'member');
-      const rows = await db.select().from(notifications).where(eq(notifications.userId, actor.id)).orderBy(desc(notifications.id)).limit(60);
-      const [{ unread }] = await db.select({ unread: sql<number>`count(*)::int` }).from(notifications).where(and(eq(notifications.userId, actor.id), isNull(notifications.readAt)));
-      return { unread, items: rows.map(r => ({ id: r.id, type: r.type, title: r.title, body: r.body, reportCode: r.reportCode, read: !!r.readAt, createdAt: r.createdAt.toISOString() })) };
+      const p = paging({ page: query.page, pageSize: query.pageSize });
+      const mine = eq(notifications.userId, actor.id);
+      const where = query.unread === 'true' ? and(mine, isNull(notifications.readAt)) : mine;
+      const [rows, [{ total }], [{ unread }]] = await Promise.all([
+        db.select().from(notifications).where(where).orderBy(desc(notifications.id)).limit(p.pageSize + 1).offset(p.offset),
+        db.select({ total: sql<number>`count(*)::int` }).from(notifications).where(where),
+        db.select({ unread: sql<number>`count(*)::int` }).from(notifications).where(and(mine, isNull(notifications.readAt))),
+      ]);
+      return { unread, ...paged(rows, p, total, rows.slice(0, p.pageSize).map(r => ({ id: r.id, type: r.type, title: r.title, body: r.body, reportCode: r.reportCode, read: !!r.readAt, createdAt: r.createdAt.toISOString() }))) };
     },
 
     async markRead(actorInput: Actor | null, body: unknown) {
