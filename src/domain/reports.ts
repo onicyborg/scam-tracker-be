@@ -3,6 +3,7 @@ import { and, asc, desc, eq, ilike, inArray, isNull, lt, ne, or, sql } from 'dri
 import { z } from 'zod';
 import { type Actor, need, unknownPersona } from '../core/actor';
 import { AppError, parse } from '../core/errors';
+import { paged, paging } from '../core/paging';
 import { attachments, intelItems, messages, reports, sourceCases } from '../schema';
 import { audit, notify, type Context, type Tx } from './context';
 import { AGREEMENT_VERSION, categories, district, intelKinds, mask, maskName, normalizeIdentifier, providerLabel, type Normalized } from './reference';
@@ -147,22 +148,34 @@ export function createReportService(ctx: Context) {
   return {
     findReport, visibleReport, summaries,
 
-    async list(query: { cursor?: string; q?: string; category?: string; author?: string }) {
+    async list(query: { cursor?: string; q?: string; category?: string; author?: string; page?: unknown; pageSize?: unknown }) {
+      const p = paging(query);
       const filters = [eq(reports.status, 'PUBLISHED'), eq(reports.kind, 'REPORT')];
-      if (query.cursor) filters.push(lt(reports.id, parse(z.uuid(), query.cursor)));
       if (query.category) filters.push(eq(reports.category, query.category));
       if (query.author) filters.push(eq(reports.authorId, query.author));
       if (query.q?.trim()) {
         const term = '%' + query.q.trim().slice(0, 80).replace(/[%_\\]/g, m => '\\' + m) + '%';
         filters.push(or(ilike(reports.title, term), ilike(reports.story, term), eq(reports.code, query.q.trim().toUpperCase()))!);
       }
-      const rows = await db.select().from(reports).where(and(...filters)).orderBy(desc(reports.id)).limit(21);
-      return { items: await summaries(rows.slice(0, 20)), nextCursor: rows.length > 20 ? rows[19].id : null };
+      const [rows, [{ total }]] = await Promise.all([
+        db.select().from(reports).where(and(...filters, p.cursor ? lt(reports.id, p.cursor) : undefined)).orderBy(desc(reports.id)).limit(p.pageSize + 1).offset(p.offset),
+        db.select({ total: sql<number>`count(*)::int` }).from(reports).where(and(...filters)),
+      ]);
+      return paged(rows, p, total, await summaries(rows.slice(0, p.pageSize)));
     },
 
-    async mine(actor: Actor) {
-      const rows = await db.select().from(reports).where(eq(reports.authorId, actor.id)).orderBy(desc(reports.id)).limit(100);
-      return { items: await summaries(rows) };
+    async mine(actor: Actor, query: { status?: unknown; page?: unknown; pageSize?: unknown } = {}) {
+      const p = paging({ page: query.page, pageSize: query.pageSize });
+      const status = query.status ? parse(z.enum(['PUBLISHED', 'HIDDEN', 'WITHDRAWN']), query.status) : undefined;
+      const where = and(eq(reports.authorId, actor.id), status ? eq(reports.status, status) : undefined);
+      const [rows, [{ total }], [{ proposals }]] = await Promise.all([
+        db.select().from(reports).where(where).orderBy(desc(reports.id)).limit(p.pageSize + 1).offset(p.offset),
+        db.select({ total: sql<number>`count(*)::int` }).from(reports).where(where),
+        // Pending proposals across every own report, so the banner does not depend on the page shown.
+        db.select({ proposals: sql<number>`count(*)::int` }).from(intelItems).innerJoin(reports, eq(reports.id, intelItems.reportId))
+          .where(and(eq(reports.authorId, actor.id), eq(intelItems.status, 'PROPOSED'), isNull(intelItems.hiddenAt))),
+      ]);
+      return { proposals, ...paged(rows, p, total, await summaries(rows.slice(0, p.pageSize))) };
     },
 
     async detail(code: string, actor: Actor | null) {

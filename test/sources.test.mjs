@@ -54,6 +54,12 @@ test('only a Super Admin can upload source evidence and add a public-source case
   await t.as(moderator).get('/api/v1/admin/public-sources').expect(403);
   const list = await t.as(owner).get('/api/v1/admin/public-sources').expect(200);
   assert.equal(list.body.items.length, 1);
+  assert.deepEqual([list.body.total, list.body.page, list.body.pageSize], [1, 1, 20]);
+  const second = await t.as(owner).get('/api/v1/admin/public-sources?page=2&pageSize=10').expect(200);
+  assert.deepEqual([second.body.items.length, second.body.total, second.body.page, second.body.pageSize], [0, 1, 2, 10]);
+  assert.equal((await t.as(owner).get('/api/v1/admin/public-sources?kind=WALLET').expect(200)).body.total, 0);
+  assert.equal((await t.as(owner).get('/api/v1/admin/public-sources?kind=BANK').expect(200)).body.total, 1);
+  await t.as(owner).get('/api/v1/admin/public-sources?pageSize=13').expect(422);
   const audit = await t.wiring.app.query("SELECT action FROM audit_events WHERE target_type = 'SOURCE_CASE'");
   assert.deepEqual(audit.rows.map(r => r.action), ['SOURCE_CASE_CREATED']);
 });

@@ -70,15 +70,15 @@ export function apiRoutes(origin: string, services: Services, log: { error(data:
   router.get('/me', async (req, res) => { res.json(await account.me(req.headers, actorOf(res))); });
   router.put('/me/profile', async (_req, res) => { res.json(await account.saveProfile(actorOf(res), _req.body)); });
   router.patch('/me/persona', async (req, res) => { res.json(await account.updatePersona(actorOf(res), req.body)); });
-  router.get('/me/reports', async (_req, res) => {
+  router.get('/me/reports', async (req, res) => {
     const actor = actorOf(res);
     if (!actor) throw new AppError(401, 'AUTH_REQUIRED');
-    res.json(await reports.mine(actor));
+    res.json(await reports.mine(actor, req.query));
   });
 
   router.get('/reports', async (req, res) => {
     res.json(await reports.list({ cursor: req.query.cursor as string | undefined, q: req.query.q as string | undefined,
-      category: req.query.category as string | undefined }));
+      category: req.query.category as string | undefined, page: req.query.page, pageSize: req.query.pageSize }));
   });
   router.post('/reports', async (req, res) => { res.status(201).json(await reports.create(actorOf(res), req.body, req.get('idempotency-key'))); });
   router.get('/reports/:code', async (req, res) => { res.json(await reports.detail(String(req.params.code), actorOf(res))); });
@@ -126,7 +126,7 @@ export function apiRoutes(origin: string, services: Services, log: { error(data:
   });
 
   router.post('/flags', async (req, res) => { res.status(201).json(await moderation.flag(actorOf(res), req.body)); });
-  router.get('/notifications', async (_req, res) => { res.json(await moderation.notifications(actorOf(res))); });
+  router.get('/notifications', async (req, res) => { res.json(await moderation.notifications(actorOf(res), req.query)); });
   router.post('/notifications/read', async (req, res) => { res.json(await moderation.markRead(actorOf(res), req.body)); });
 
   router.post('/public-sources/:id/corrections', async (req, res) => {
