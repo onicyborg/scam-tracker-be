@@ -8,6 +8,11 @@ export const banks = [
   { code: 'jenius', label: 'Jenius (Bank SMBC Indonesia)' },
   { code: 'seabank', label: 'SeaBank' },
   { code: 'jago', label: 'Bank Jago' },
+  { code: 'bca-syariah', label: 'BCA Syariah' },
+  { code: 'sampoerna', label: 'Bank Sahabat Sampoerna' },
+  { code: 'superbank', label: 'Superbank' },
+  { code: 'mnc', label: 'Bank MNC' },
+  { code: 'ocbc', label: 'OCBC Indonesia (OCBC NISP)' },
 ];
 
 export const wallets = [
