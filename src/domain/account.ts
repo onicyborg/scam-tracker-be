@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { reservedAlias, type createAccountAuth } from '../auth';
 import { type Actor, need } from '../core/actor';
 import { AppError, parse } from '../core/errors';
+import { paging } from '../core/paging';
 import { passwordHashing } from '../password';
 import { notifications } from '../schema';
 import { audit, notify, type Context } from './context';
@@ -38,6 +39,8 @@ const directoryQuery = z.object({
   level: z.enum(['ANY', 'VERIFIED', 'MEMBER', 'UNVERIFIED_EMAIL']).default('ANY'),
   status: z.enum(['ANY', 'ACTIVE', 'SUSPENDED']).default('ANY'),
   cursor: z.uuid().optional(),
+  page: z.unknown().optional(),
+  pageSize: z.unknown().optional(),
 });
 
 export function createAccount(ctx: Context, auth: AccountAuth, phoneStatus: (userId: string) => Promise<{ verified: boolean; masked: string | null }>, redis: Redis) {
@@ -186,7 +189,8 @@ export function createAccount(ctx: Context, auth: AccountAuth, phoneStatus: (use
         LEFT JOIN identity_vault.profiles pr ON pr.user_id = u.id`;
       const filter = where.length ? 'WHERE ' + where.join(' AND ') : '';
       const { rows: [{ total }] } = await vault.query<{ total: number }>(`SELECT count(*)::int AS total ${from} ${filter}`, args);
-      const page = input.cursor ? `${filter ? filter + ' AND' : 'WHERE'} u.id < ${arg(input.cursor)}` : filter;
+      const p = paging(input);
+      const page = p.cursor ? `${filter ? filter + ' AND' : 'WHERE'} u.id < ${arg(p.cursor)}` : filter;
       const { rows } = await vault.query<{
         id: string; publicId: string; alias: string; avatarSeed: string; avatarColor: string; createdAt: Date; role: string | null;
         mfa: boolean; emailVerified: boolean; phoneVerified: boolean; profileComplete: boolean;
@@ -195,8 +199,8 @@ export function createAccount(ctx: Context, auth: AccountAuth, phoneStatus: (use
           u.created_at AS "createdAt", s.role, u.two_factor_enabled AS mfa, u.email_verified AS "emailVerified",
           (p.user_id IS NOT NULL) AS "phoneVerified", (pr.user_id IS NOT NULL) AS "profileComplete",
           u.email, u.email_ciphertext AS "emailCiphertext", p.ciphertext AS "phoneCiphertext", pr.ciphertext AS "profileCiphertext"
-        ${from} ${page} ORDER BY u.id DESC LIMIT 26`, args);
-      const items = rows.slice(0, 25);
+        ${from} ${page} ORDER BY u.id DESC LIMIT ${Number(p.pageSize) + 1} OFFSET ${Number(p.offset)}`, args);
+      const items = rows.slice(0, p.pageSize);
       const unlock = await unlockOf(actor);
       if (unlock && items.length) {
         const key = unlockKey(actor.sessionId) + ':logged';
@@ -211,7 +215,7 @@ export function createAccount(ctx: Context, auth: AccountAuth, phoneStatus: (use
         }
       }
       return {
-        total, nextCursor: rows.length > 25 ? items.at(-1)!.id : null,
+        total, page: p.page, pageSize: p.pageSize, nextCursor: rows.length > p.pageSize ? items.at(-1)!.id : null,
         unlock: unlock ? { purpose: unlock.purpose, expiresAt: unlock.until } : null,
         items: items.map(row => ({
           publicId: row.publicId, alias: row.alias, avatarSeed: row.avatarSeed, avatarColor: row.avatarColor,

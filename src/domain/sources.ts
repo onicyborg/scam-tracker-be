@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { type Actor, need, SOURCE_AUTHOR, unknownPersona } from '../core/actor';
 import { AppError, parse } from '../core/errors';
+import { paged, paging } from '../core/paging';
 import { attachments, intelItems, reports, sourceCases, sourceCorrections, sourceTargets } from '../schema';
 import { audit, notify, type Context, type Tx } from './context';
 import { normalizeIdentifier, providerLabel } from './reference';
@@ -138,29 +139,32 @@ export function createSources(ctx: Context) {
       return this.detail(actor, created.id);
     },
 
-    async list(actorInput: Actor | null, query: { status?: unknown; q?: unknown; cursor?: unknown }) {
+    async list(actorInput: Actor | null, query: { status?: unknown; q?: unknown; kind?: unknown; cursor?: unknown; page?: unknown; pageSize?: unknown }) {
       need(actorInput, 'super');
       const status = parse(z.enum(['ACTIVE', 'HIDDEN', 'REVIEW_DUE']).default('ACTIVE'), query.status);
       const q = query.q ? parse(z.string().trim().max(40), query.q).replace(/[ .+-]/g, '') : '';
-      const cursor = query.cursor ? parse(z.uuid(), query.cursor) : undefined;
-      const rows = await db.select().from(sourceCases).where(and(
+      const kind = query.kind ? parse(z.enum(sourceKinds), query.kind) : undefined;
+      const p = paging(query);
+      const where = and(
         status === 'REVIEW_DUE' ? and(eq(sourceCases.status, 'ACTIVE'), sql`${sourceCases.reviewAt} <= current_date`) : eq(sourceCases.status, status),
-        cursor ? lt(sourceCases.id, cursor) : undefined,
         q ? sql`EXISTS (SELECT 1 FROM source_targets t WHERE t.case_id = ${sourceCases.id} AND t.identifier LIKE ${'%' + q.replace(/[\\%_]/g, '\\$&') + '%'})` : undefined,
-      )).orderBy(desc(sourceCases.id)).limit(31);
-      const page = rows.slice(0, 30);
+        kind ? sql`EXISTS (SELECT 1 FROM source_targets t WHERE t.case_id = ${sourceCases.id} AND t.kind = ${kind})` : undefined,
+      );
+      const [rows, [{ total }]] = await Promise.all([
+        db.select().from(sourceCases).where(and(where, p.cursor ? lt(sourceCases.id, p.cursor) : undefined))
+          .orderBy(desc(sourceCases.id)).limit(p.pageSize + 1).offset(p.offset),
+        db.select({ total: sql<number>`count(*)::int` }).from(sourceCases).where(where),
+      ]);
+      const page = rows.slice(0, p.pageSize);
       const targets = await targetsOf(page.map(r => r.id));
       const open = page.length ? await db.select({ caseId: sourceCorrections.caseId, n: sql<number>`count(*)::int` }).from(sourceCorrections)
         .where(and(inArray(sourceCorrections.caseId, page.map(r => r.id)), eq(sourceCorrections.status, 'OPEN'))).groupBy(sourceCorrections.caseId) : [];
       const openBy = new Map(open.map(o => [o.caseId, o.n]));
-      return {
-        items: page.map(c => ({
-          id: c.id, source: c.source, postedMonth: monthOf(c.postedOn), modus: c.modus, status: c.status,
-          reviewDue: c.status === 'ACTIVE' && c.reviewAt <= new Date().toISOString().slice(0, 10),
-          targets: (targets.get(c.id) ?? []).map(targetView), openCorrections: openBy.get(c.id) ?? 0, createdAt: c.createdAt.toISOString(),
-        })),
-        nextCursor: rows.length > 30 ? page.at(-1)!.id : null,
-      };
+      return paged(rows, p, total, page.map(c => ({
+        id: c.id, source: c.source, postedMonth: monthOf(c.postedOn), modus: c.modus, status: c.status,
+        reviewDue: c.status === 'ACTIVE' && c.reviewAt <= new Date().toISOString().slice(0, 10),
+        targets: (targets.get(c.id) ?? []).map(targetView), openCorrections: openBy.get(c.id) ?? 0, createdAt: c.createdAt.toISOString(),
+      })));
     },
 
     async detail(actorInput: Actor | null, id: string) {
@@ -225,21 +229,24 @@ export function createSources(ctx: Context) {
       return { id: row?.id ?? null, received: true };
     },
 
-    async corrections(actorInput: Actor | null, query: { status?: unknown }) {
+    async corrections(actorInput: Actor | null, query: { status?: unknown; page?: unknown; pageSize?: unknown }) {
       need(actorInput, 'super');
       const status = parse(z.enum(['OPEN', 'RESOLVED', 'DISMISSED']).default('OPEN'), query.status);
-      const rows = await db.select({ r: sourceCorrections, c: sourceCases }).from(sourceCorrections)
-        .innerJoin(sourceCases, eq(sourceCases.id, sourceCorrections.caseId))
-        .where(eq(sourceCorrections.status, status)).orderBy(desc(sourceCorrections.id)).limit(50);
+      const p = paging({ page: query.page, pageSize: query.pageSize });
+      const [found, [{ total }]] = await Promise.all([
+        db.select({ r: sourceCorrections, c: sourceCases }).from(sourceCorrections)
+          .innerJoin(sourceCases, eq(sourceCases.id, sourceCorrections.caseId))
+          .where(eq(sourceCorrections.status, status)).orderBy(desc(sourceCorrections.id)).limit(p.pageSize + 1).offset(p.offset),
+        db.select({ total: sql<number>`count(*)::int` }).from(sourceCorrections).where(eq(sourceCorrections.status, status)),
+      ]);
+      const rows = found.slice(0, p.pageSize);
       const targets = await targetsOf([...new Set(rows.map(x => x.c.id))]);
       const personas = await ctx.actors.personas(rows.map(x => x.r.reporterId));
-      return {
-        items: rows.map(({ r, c }) => ({
-          id: r.id, reason: r.reason, status: r.status, resolution: r.resolution, createdAt: r.createdAt.toISOString(),
-          reporter: personas.get(r.reporterId) ?? unknownPersona,
-          case: { id: c.id, modus: c.modus, status: c.status, postedMonth: monthOf(c.postedOn), targets: (targets.get(c.id) ?? []).map(targetView) },
-        })),
-      };
+      return paged(found.map(x => x.r), p, total, rows.map(({ r, c }) => ({
+        id: r.id, reason: r.reason, status: r.status, resolution: r.resolution, createdAt: r.createdAt.toISOString(),
+        reporter: personas.get(r.reporterId) ?? unknownPersona,
+        case: { id: c.id, modus: c.modus, status: c.status, postedMonth: monthOf(c.postedOn), targets: (targets.get(c.id) ?? []).map(targetView) },
+      })));
     },
 
     async resolveCorrection(actorInput: Actor | null, id: string, body: unknown) {
