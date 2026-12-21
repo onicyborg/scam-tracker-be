@@ -6,7 +6,7 @@ import { AppError, parse } from '../core/errors';
 import { paged, paging } from '../core/paging';
 import { attachments, intelItems, messages, reports, sourceCases } from '../schema';
 import { audit, notify, type Context, type Tx } from './context';
-import { AGREEMENT_VERSION, categories, district, intelKinds, mask, maskName, normalizeIdentifier, providerLabel, type Normalized } from './reference';
+import { AGREEMENT_VERSION, categories, district, intelKinds, mask, maskName, normalizeIdentifier, providerLabel, sourceLabel, type Normalized } from './reference';
 
 const alphabet = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 export const newCode = () => 'ST' + Array.from({ length: 6 }, () => alphabet[randomInt(alphabet.length)]).join('');
@@ -215,7 +215,7 @@ export function createReportService(ctx: Context) {
       return {
         ...summary, kind: report.kind, id: report.id, story: report.story,
         // The post link stays with Super Admins on the page; verified members get it in the PDF export.
-        publicSource: source ? { caseId: source.id, source: source.source, postedMonth: source.postedOn.slice(0, 7),
+        publicSource: source ? { caseId: source.id, source: source.source, sourceLabel: sourceLabel(source.source), postedMonth: source.postedOn.slice(0, 7),
           sourceUrl: actor?.staffRole === 'SUPER_ADMIN' ? source.sourceUrl : null } : null, incidentDate: report.incidentDate, lossAmount: report.lossAmount,
         hiddenReason: report.status === 'HIDDEN' ? report.hiddenReason : null,
         agreementVersion: report.agreementVersion, updatedAt: report.updatedAt.toISOString(),

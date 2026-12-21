@@ -4,7 +4,7 @@ import sharp from 'sharp';
 import type { Persona } from '../core/actor';
 import type { Context } from '../domain/context';
 import { notify } from '../domain/context';
-import { categories, district, intelKinds, providerLabel } from '../domain/reference';
+import { categories, district, intelKinds, providerLabel, sourceLabel } from '../domain/reference';
 import { attachments, exportsTable, intelItems, reports, sourceCases } from '../schema';
 import { renderReportPdf } from './export-pdf';
 import { magicType, safeImage, stripVideoMetadata, thumbnail } from './files';
@@ -99,7 +99,7 @@ export function createJobs(ctx: Context, scan: Scanner, appOrigin: string, log: 
         incidentDate: report.incidentDate, lossAmount: report.lossAmount, district: district(report.districtCode)?.name ?? null,
         author: alias(report.authorId), publishedAt: report.createdAt, generatedAt: now, requester: alias(job.requesterId),
         url: appOrigin + (source ? '/sumber/' : '/laporan/') + report.code,
-        source: source ? { label: 'Grup Facebook', postedMonth: source.postedOn.slice(0, 7), url: source.sourceUrl } : null,
+        source: source ? { label: sourceLabel(source.source).replace(/^./, c => c.toUpperCase()), postedMonth: source.postedOn.slice(0, 7), url: source.sourceUrl } : null,
         items: items.map(i => ({
           id: i.id, parentId: i.parentId, kind: i.kind, kindLabel: intelKinds.find(k => k.code === i.kind)?.label ?? 'Laporan', label: i.label,
           provider: providerLabel(i.kind, i.provider), relation: i.relation, note: i.note, status: i.status, author: alias(i.authorId),
