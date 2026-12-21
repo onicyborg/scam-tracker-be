@@ -35,7 +35,9 @@ test('only a Super Admin can upload source evidence and add a public-source case
 
   await t.as(owner).post('/api/v1/admin/public-sources', sourceCase([])).expect(422, /evidenceIds/);
   const evidence = await t.upload(owner, 'SOURCE');
-  await t.as(owner).post('/api/v1/admin/public-sources', { ...sourceCase([evidence]), sourceUrl: 'https://example.com/post' }).expect(422, /sourceUrl/);
+  await t.as(owner).post('/api/v1/admin/public-sources', { ...sourceCase([evidence]), sourceUrl: 'http://example.com/post' }).expect(422, /sourceUrl/);
+  // A stated platform must match the link.
+  await t.as(owner).post('/api/v1/admin/public-sources', { ...sourceCase([evidence]), source: 'X' }).expect(422, /sourceUrl/);
   await t.as(owner).post('/api/v1/admin/public-sources', { ...sourceCase([evidence]), targets: [{ type: 'BANK', provider: 'bni', value: '12' }] })
     .expect(422, /targets\.0\.value/);
 
@@ -69,9 +71,10 @@ test('the checker shows public-source cases apart from reports, without the sour
   assert.equal(bank.body.status, 'NO_REPORTS_FOUND');
   assert.equal(bank.body.reportCount, 0);
   assert.equal(bank.body.publicSources.length, 1);
-  assert.deepEqual(Object.keys(bank.body.publicSources[0]).sort(), ['code', 'id', 'modus', 'postedMonth', 'source']);
+  assert.deepEqual(Object.keys(bank.body.publicSources[0]).sort(), ['code', 'id', 'modus', 'postedMonth', 'source', 'sourceLabel']);
   assert.match(bank.body.publicSources[0].code, /^ST[2-9A-HJKMNP-Z]{6}$/);
   assert.equal(bank.body.publicSources[0].source, 'FACEBOOK_GROUP');
+  assert.equal(bank.body.publicSources[0].sourceLabel, 'grup Facebook');
   assert.doesNotMatch(JSON.stringify(bank.body), /facebook\.com|Bukti transfer/);
   const phone = await t.as(null).post('/api/v1/checks', { type: 'PHONE', value: '087792378876' }).expect(200);
   assert.equal(phone.body.publicSources.length, 1);
@@ -176,4 +179,23 @@ test('each case has a room with discussion, canvas and export that never counts 
   await t.as(member).post(`/api/v1/reports/${code}/messages`, { body: 'Masih bisa?', clientKey: '01890000-0000-7000-8000-000000000002' }).expect(404);
   await t.as(owner).post(`/api/v1/admin/public-sources/${caseId}/visibility`, { hidden: false, reason: 'Selesai ditinjau.' }).expect(200);
   await t.as(null).get('/api/v1/reports/' + code).expect(200);
+});
+
+test('the platform is read from the link: X, Threads and any other https page', async () => {
+  const cases = [
+    ['https://x.com/contoh_akun/status/1234567890123456789', 'X', 'X (Twitter)', '1234567001'],
+    ['https://www.threads.com/@contoh/post/AbCdEf', 'THREADS', 'Threads', '1234567002'],
+    ['https://mediakonsumen.com/2026/10/01/contoh-surat-pembaca', 'WEB', 'situs web', '1234567003'],
+  ];
+  for (const [sourceUrl, source, label, account] of cases) {
+    const evidence = await t.upload(owner, 'SOURCE');
+    const created = await t.as(owner).post('/api/v1/admin/public-sources', {
+      ...sourceCase([evidence]), sourceUrl, targets: [{ type: 'BANK', provider: 'bca', value: account }],
+    }).expect(201);
+    assert.deepEqual([created.body.source, created.body.sourceLabel], [source, label]);
+    const check = await t.as(null).post('/api/v1/checks', { type: 'BANK', provider: 'bca', value: account }).expect(200);
+    assert.deepEqual(check.body.publicSources.map(x => x.source), [source]);
+  }
+  const ref = await t.as(null).get('/api/v1/reference').expect(200);
+  assert.ok(ref.body.sourcePlatforms.some(p => p.code === 'X' && p.label === 'X (Twitter)'));
 });

@@ -1,0 +1,2 @@
+ALTER TABLE "source_cases" DROP CONSTRAINT "source_cases_source";--> statement-breakpoint
+ALTER TABLE "source_cases" ADD CONSTRAINT "source_cases_source" CHECK ("source_cases"."source" in ('FACEBOOK_GROUP','X','INSTAGRAM','TIKTOK','THREADS','WEB'));

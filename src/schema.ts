@@ -166,13 +166,13 @@ export const auditEvents = pgTable('audit_events', {
 }, t => [index('audit_target').on(t.targetType, t.targetId)]);
 
 /**
- * Cases a Super Admin curated from public posts (for now: Facebook scam-warning groups), kept apart from reports.
+ * Cases a Super Admin curated from public posts (Facebook groups, X, Instagram, TikTok, Threads or another public web page), kept apart from reports.
  * They have no author who owns them; only the identifiers and a short modus are ever shown publicly.
  * The source link, evidence files and internal note stay staff-only.
  */
 export const sourceCases = pgTable('source_cases', {
   id: id(),
-  source: text().$type<'FACEBOOK_GROUP'>().notNull(),
+  source: text().$type<'FACEBOOK_GROUP' | 'X' | 'INSTAGRAM' | 'TIKTOK' | 'THREADS' | 'WEB'>().notNull(),
   sourceUrl: text('source_url').notNull(),
   /** First day of the month the post was published; only the month is shown. */
   postedOn: date('posted_on').notNull(),
@@ -189,7 +189,7 @@ export const sourceCases = pgTable('source_cases', {
   updatedAt: time('updated_at').notNull().defaultNow(),
 }, t => [
   index('source_cases_status').on(t.status, t.id),
-  check('source_cases_source', sql`${t.source} in ('FACEBOOK_GROUP')`),
+  check('source_cases_source', sql`${t.source} in ('FACEBOOK_GROUP','X','INSTAGRAM','TIKTOK','THREADS','WEB')`),
   check('source_cases_status_check', sql`${t.status} in ('ACTIVE','HIDDEN')`),
   check('source_cases_evidence', sql`cardinality(${t.evidenceIds}) between 1 and 6`),
 ]);
