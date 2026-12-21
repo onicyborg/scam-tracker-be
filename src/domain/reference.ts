@@ -119,8 +119,21 @@ export function reference() {
   return {
     banks, wallets, socialPlatforms, categories,
     intelKinds: intelKinds.map(({ code, label, hint }) => ({ code, label, hint })),
+    sourcePlatforms: Object.entries(sourcePlatforms).map(([code, { label }]) => ({ code, label })),
     agreementVersion: AGREEMENT_VERSION,
   };
 }
 
 export const AGREEMENT_VERSION = '2026-12-20';
+
+/** Where a case was found. WEB covers any other public page, such as a news article or a complaint forum. */
+export const sourcePlatforms = {
+  FACEBOOK_GROUP: { label: 'grup Facebook', hosts: /^(?:[a-z0-9-]+\.)*(?:facebook\.com|fb\.com|fb\.watch)$/i },
+  X: { label: 'X (Twitter)', hosts: /^(?:[a-z0-9-]+\.)*(?:x\.com|twitter\.com)$/i },
+  INSTAGRAM: { label: 'Instagram', hosts: /^(?:[a-z0-9-]+\.)*instagram\.com$/i },
+  TIKTOK: { label: 'TikTok', hosts: /^(?:[a-z0-9-]+\.)*tiktok\.com$/i },
+  THREADS: { label: 'Threads', hosts: /^(?:[a-z0-9-]+\.)*threads\.(?:net|com)$/i },
+  WEB: { label: 'situs web', hosts: null },
+} as const;
+export type SourcePlatform = keyof typeof sourcePlatforms;
+export const sourceLabel = (source: string) => sourcePlatforms[source as SourcePlatform]?.label ?? 'sumber publik';

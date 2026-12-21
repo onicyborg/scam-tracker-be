@@ -1,11 +1,12 @@
 import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { MAX_QRIS_BYTES } from '../../contracts/qris-v1';
 import { type Actor, need, SOURCE_AUTHOR, unknownPersona } from '../core/actor';
 import { AppError, parse } from '../core/errors';
 import { paged, paging } from '../core/paging';
 import { attachments, intelItems, reports, sourceCases, sourceCorrections, sourceTargets } from '../schema';
 import { audit, notify, type Context, type Tx } from './context';
-import { normalizeIdentifier, providerLabel } from './reference';
+import { normalizeIdentifier, providerLabel, sourceLabel, sourcePlatforms, type SourcePlatform } from './reference';
 import { newCode } from './reports';
 
 /**
@@ -15,21 +16,24 @@ import { newCode } from './reports';
  * Each case also owns a room: a PUBLIC_SOURCE row in reports, so the discussion, canvas and PDF export of reports
  * work unchanged. The room has no reporter (SOURCE_AUTHOR) and is never listed or counted as a report.
  */
-const sourceKinds = ['BANK', 'WALLET', 'PHONE'] as const;
-const facebookHosts = /^(?:[a-z0-9-]+\.)*(?:facebook\.com|fb\.com|fb\.watch)$/i;
+const sourceKinds = ['BANK', 'WALLET', 'PHONE', 'QRIS'] as const;
+/** A QRIS is kept by its NMID, the key the QRIS checker matches on; a post often shows only the printed NMID. */
+const nmidOnly = /^ID[0-9]{13}$/;
+const platformCodes = Object.keys(sourcePlatforms) as [SourcePlatform, ...SourcePlatform[]];
+/** The platform a link belongs to; any other https page counts as WEB. */
+const platformOf = (url: URL): SourcePlatform =>
+  platformCodes.find(code => sourcePlatforms[code].hosts?.test(url.hostname)) ?? 'WEB';
 
 const createInput = z.object({
-  source: z.literal('FACEBOOK_GROUP').default('FACEBOOK_GROUP'),
-  sourceUrl: z.string().trim().max(500).refine(value => {
-    if (!URL.canParse(value)) return false;
-    const url = new URL(value);
-    return url.protocol === 'https:' && facebookHosts.test(url.hostname);
-  }, 'Tautan harus ke unggahan Facebook (https).'),
+  /** Optional: read from the link when left out. */
+  source: z.enum(platformCodes).optional(),
+  sourceUrl: z.string().trim().max(500).refine(value => URL.canParse(value) && new URL(value).protocol === 'https:', 'Tautan harus diawali https://.'),
   postedOn: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Format bulan YYYY-MM.'),
   modus: z.string().trim().min(3, 'Isi modus singkat.').max(120, 'Maksimal 120 karakter.'),
   note: z.string().trim().max(1000).optional(),
   evidenceIds: z.array(z.uuid()).min(1, 'Lampirkan minimal satu bukti.').max(6),
-  targets: z.array(z.object({ type: z.enum(sourceKinds), provider: z.string().max(40).optional(), value: z.string().max(40) }).strict())
+  targets: z.array(z.object({ type: z.enum(sourceKinds), provider: z.string().max(40).optional(), value: z.string().max(MAX_QRIS_BYTES) }).strict()
+    .refine(t => t.type === 'QRIS' || t.value.length <= 40, { path: ['value'], message: 'Maksimal 40 karakter.' }))
     .min(1, 'Isi minimal satu tujuan pembayaran atau nomor.').max(5),
 }).strict();
 
@@ -102,16 +106,25 @@ export function createSources(ctx: Context) {
           provider ? eq(sourceTargets.provider, provider) : sql`${sourceTargets.provider} IS NULL`,
           eq(sourceTargets.identifier, identifier), eq(sourceCases.status, 'ACTIVE')))
         .orderBy(desc(sourceCases.id)).limit(10);
-      return rows.map(({ c, code }) => ({ id: c.id, code, source: c.source, postedMonth: monthOf(c.postedOn), modus: c.modus }));
+      return rows.map(({ c, code }) => ({ id: c.id, code, source: c.source, sourceLabel: sourceLabel(c.source), postedMonth: monthOf(c.postedOn), modus: c.modus }));
     },
 
     async create(actorInput: Actor | null, body: unknown) {
       const actor = need(actorInput, 'super');
       const input = parse(createInput, body);
+      const detected = platformOf(new URL(input.sourceUrl));
+      // A stated platform must match the link, so a case is never shown under the wrong site; WEB accepts any page.
+      if (input.source && input.source !== 'WEB' && input.source !== detected) {
+        throw new AppError(422, 'INVALID_REQUEST', { fieldErrors: { sourceUrl: `Tautan bukan unggahan ${sourceLabel(input.source)}.` } });
+      }
+      const source = input.source ?? detected;
       const targets = new Map<string, { kind: typeof sourceKinds[number]; provider: string | null; identifier: string }>();
       input.targets.forEach((target, index) => {
         try {
-          const normalized = normalizeIdentifier(target.type, target.provider ?? null, target.value);
+          const nmid = target.value.trim().replace(/\s+/g, '').toUpperCase();
+          const normalized = target.type === 'QRIS' && nmidOnly.test(nmid)
+            ? { provider: null, identifier: nmid }
+            : normalizeIdentifier(target.type, target.type === 'QRIS' ? null : target.provider ?? null, target.value);
           targets.set([target.type, normalized.provider, normalized.identifier].join('|'),
             { kind: target.type, provider: normalized.provider, identifier: normalized.identifier! });
         } catch (error) {
@@ -128,7 +141,7 @@ export function createSources(ctx: Context) {
       const postedOn = input.postedOn + '-01';
       const created = await db.transaction(async tx => {
         const [row] = await tx.insert(sourceCases).values({
-          source: input.source, sourceUrl: input.sourceUrl, postedOn, modus: input.modus, note: input.note || null,
+          source, sourceUrl: input.sourceUrl, postedOn, modus: input.modus, note: input.note || null,
           evidenceIds, createdBy: actor.id, reviewAt: addMonths(postedOn, 12),
         }).returning();
         await tx.insert(sourceTargets).values([...targets.values()].map(t => ({ caseId: row.id, ...t })));
@@ -161,7 +174,7 @@ export function createSources(ctx: Context) {
         .where(and(inArray(sourceCorrections.caseId, page.map(r => r.id)), eq(sourceCorrections.status, 'OPEN'))).groupBy(sourceCorrections.caseId) : [];
       const openBy = new Map(open.map(o => [o.caseId, o.n]));
       return paged(rows, p, total, page.map(c => ({
-        id: c.id, source: c.source, postedMonth: monthOf(c.postedOn), modus: c.modus, status: c.status,
+        id: c.id, source: c.source, sourceLabel: sourceLabel(c.source), postedMonth: monthOf(c.postedOn), modus: c.modus, status: c.status,
         reviewDue: c.status === 'ACTIVE' && c.reviewAt <= new Date().toISOString().slice(0, 10),
         targets: (targets.get(c.id) ?? []).map(targetView), openCorrections: openBy.get(c.id) ?? 0, createdAt: c.createdAt.toISOString(),
       })));
@@ -179,7 +192,7 @@ export function createSources(ctx: Context) {
       ]);
       const personas = await ctx.actors.personas([c.createdBy, ...corrections.map(r => r.reporterId)]);
       return {
-        id: c.id, source: c.source, sourceUrl: c.sourceUrl, postedMonth: monthOf(c.postedOn), modus: c.modus, note: c.note,
+        id: c.id, source: c.source, sourceLabel: sourceLabel(c.source), sourceUrl: c.sourceUrl, postedMonth: monthOf(c.postedOn), modus: c.modus, note: c.note,
         status: c.status, hiddenReason: c.hiddenReason, reviewAt: c.reviewAt, createdAt: c.createdAt.toISOString(), roomCode: room?.code ?? null,
         createdBy: personas.get(c.createdBy) ?? unknownPersona,
         targets: (targets.get(c.id) ?? []).map(targetView),
