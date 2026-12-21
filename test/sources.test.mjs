@@ -225,3 +225,83 @@ test('a QRIS is recorded by its NMID, typed from the picture or read from the co
   assert.deepEqual(check.body.publicSources.map(x => x.source), ['X']);
   assert.equal((await t.as(owner).get('/api/v1/admin/public-sources?kind=QRIS').expect(200)).body.total, 2);
 });
+
+test('source links and QRIS values that must be refused or classified safely', async () => {
+  // Refused attempts reuse one spare file; each accepted case needs its own (evidence is used once).
+  const spare = await t.upload(owner, 'SOURCE');
+  const create = async (patch, status) => {
+    const evidence = status === 201 ? await t.upload(owner, 'SOURCE') : spare;
+    return t.as(owner).post('/api/v1/admin/public-sources', { ...sourceCase([evidence]), ...patch }).expect(status);
+  };
+  const bank = n => ({ targets: [{ type: 'BANK', provider: 'bca', value: '98765430' + n }] });
+  // Only https links; look-alike hosts never pass as a known platform.
+  for (const sourceUrl of ['javascript:alert(1)', 'http://x.com/a/status/1', 'ftp://x.com/a', 'x.com/a/status/1', 'https://']) {
+    await create({ sourceUrl, ...bank('01') }, 422);
+  }
+  const cases = [
+    ['https://x.com.evil.example/a/status/1', 'WEB', '02'], ['https://evilx.com/a/status/1', 'WEB', '03'],
+    ['https://notfacebook.com/groups/1', 'WEB', '04'], ['https://MOBILE.Twitter.com/a/status/1', 'X', '05'],
+    ['https://m.facebook.com/groups/1/posts/2', 'FACEBOOK_GROUP', '06'], ['https://www.instagram.com/p/AbC/', 'INSTAGRAM', '07'],
+    ['https://vt.tiktok.com/ZSabc/', 'TIKTOK', '08'], ['https://www.threads.net/@a/post/B', 'THREADS', '09'],
+  ];
+  for (const [sourceUrl, source, n] of cases) {
+    const created = await create({ sourceUrl, ...bank(n) }, 201);
+    assert.equal(created.body.source, source, sourceUrl);
+  }
+  // A stated platform must match; WEB is accepted for any page; unknown platforms are refused.
+  await create({ source: 'INSTAGRAM', sourceUrl: 'https://x.com/a/status/1', ...bank('10') }, 422);
+  await create({ source: 'FACEBOOK_GROUP', sourceUrl: 'https://x.com.evil.example/a', ...bank('10') }, 422);
+  await create({ source: 'MYSPACE', ...bank('10') }, 422);
+  assert.equal((await create({ source: 'WEB', sourceUrl: 'https://x.com/a/status/9', ...bank('11') }, 201)).body.source, 'WEB');
+
+  // QRIS: NMID must be ID plus 13 digits, codes must parse, oversized values are refused, provider is ignored.
+  const qris = value => ({ targets: [{ type: 'QRIS', value }] });
+  for (const value of ['ID123', 'ID10200000000011', 'XX1020000000001', '000201010211' + 'A'.repeat(40), 'B'.repeat(1025)]) {
+    await create(qris(value), 422);
+  }
+  const withProvider = await create({ targets: [{ type: 'QRIS', provider: 'bca', value: 'ID1020000000123' }] }, 201);
+  assert.deepEqual(withProvider.body.targets.map(x => [x.type, x.provider, x.identifier]), [['QRIS', null, 'ID1020000000123']]);
+  // The same QRIS typed twice in one case is stored once.
+  const twice = await create({ targets: [{ type: 'QRIS', value: 'ID1020000000124' }, { type: 'QRIS', value: 'id 1020 0000 00124' }] }, 201);
+  assert.equal(twice.body.targets.length, 1);
+  // Other target kinds keep their 40-character limit; SOCIAL is not a source target.
+  await create({ targets: [{ type: 'PHONE', value: '0'.repeat(41) }] }, 422);
+  await create({ targets: [{ type: 'SOCIAL', provider: 'tiktok', value: 'akun_contoh' }] }, 422);
+});
+
+test('an X case with a QRIS keeps its link private and its room, canvas and PDF name the platform', async () => {
+  const evidence = await t.upload(owner, 'SOURCE');
+  const created = await t.as(owner).post('/api/v1/admin/public-sources', {
+    ...sourceCase([evidence]), sourceUrl: 'https://x.com/contoh_rahasia/status/1999999999999999999',
+    targets: [{ type: 'QRIS', value: 'ID1020000000555' }, { type: 'BANK', provider: 'bri', value: '123456789012345' }],
+  }).expect(201);
+  const { qrisCrc } = await import('../dist/contracts/qris-v1.js');
+  const tlv = (tag, value) => tag + String(value.length).padStart(2, '0') + value;
+  const content = '000201010211' + tlv('51', tlv('00', 'ID.CO.QRIS.WWW') + tlv('02', 'ID1020000000555')) + '5204581253033605802ID' + tlv('59', 'CONTOH') + tlv('60', 'KOTA') + '6304';
+  const check = await t.as(null).post('/api/v1/checks', { type: 'QRIS', payload: content + qrisCrc(content) }).expect(200);
+  assert.equal(check.body.publicSources.length, 1);
+  assert.equal(check.body.display.masked, 'QRIS ID••••0555');
+  assert.doesNotMatch(JSON.stringify(check.body), /contoh_rahasia|x\.com/);
+  const code = check.body.publicSources[0].code;
+
+  for (const viewer of [null, member]) {
+    const room = await t.as(viewer).get('/api/v1/reports/' + code).expect(200);
+    assert.equal(room.body.publicSource.sourceLabel, 'X (Twitter)');
+    assert.equal(room.body.publicSource.sourceUrl, null);
+    assert.doesNotMatch(JSON.stringify(room.body), /contoh_rahasia|x\.com/);
+    assert.deepEqual(room.body.intel.map(i => i.kind), ['REPORT', 'QRIS', 'BANK']);
+  }
+  assert.match((await t.as(owner).get('/api/v1/reports/' + code).expect(200)).body.publicSource.sourceUrl, /x\.com\/contoh_rahasia/);
+  // Moderators still cannot open the admin list or the case.
+  await t.as(moderator).get('/api/v1/admin/public-sources/' + created.body.id).expect(403);
+
+  const job = await t.as(member).post(`/api/v1/reports/${code}/exports`).expect(202);
+  await t.jobs.drain();
+  const file = await t.as(member).get(`/api/v1/exports/${job.body.id}/file`).buffer(true).parse((res, cb) => {
+    const chunks = []; res.on('data', c => chunks.push(c)); res.on('end', () => cb(null, Buffer.concat(chunks)));
+  }).expect(200);
+  assert.equal(file.body.subarray(0, 5).toString(), '%PDF-');
+  assert.ok(file.body.includes('x.com/contoh_rahasia'));
+  const { writeFileSync } = await import('node:fs');
+  if (process.env.SOURCE_PDF_OUT) writeFileSync(process.env.SOURCE_PDF_OUT, file.body);
+});
