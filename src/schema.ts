@@ -197,13 +197,13 @@ export const sourceCases = pgTable('source_cases', {
 export const sourceTargets = pgTable('source_targets', {
   id: id(),
   caseId: uuid('case_id').notNull().references(() => sourceCases.id, { onDelete: 'cascade' }),
-  kind: text().$type<'BANK' | 'WALLET' | 'PHONE'>().notNull(),
+  kind: text().$type<'BANK' | 'WALLET' | 'PHONE' | 'QRIS'>().notNull(),
   provider: text(),
   identifier: text().notNull(),
 }, t => [
   index('source_targets_lookup').on(t.kind, t.provider, t.identifier),
   unique('source_targets_once').on(t.caseId, t.kind, t.provider, t.identifier).nullsNotDistinct(),
-  check('source_targets_kind', sql`${t.kind} in ('BANK','WALLET','PHONE')`),
+  check('source_targets_kind', sql`${t.kind} in ('BANK','WALLET','PHONE','QRIS')`),
 ]);
 
 export const sourceCorrections = pgTable('source_corrections', {

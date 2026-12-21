@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { MAX_QRIS_BYTES } from '../../contracts/qris-v1';
 import { type Actor, need, SOURCE_AUTHOR, unknownPersona } from '../core/actor';
 import { AppError, parse } from '../core/errors';
 import { paged, paging } from '../core/paging';
@@ -15,7 +16,9 @@ import { newCode } from './reports';
  * Each case also owns a room: a PUBLIC_SOURCE row in reports, so the discussion, canvas and PDF export of reports
  * work unchanged. The room has no reporter (SOURCE_AUTHOR) and is never listed or counted as a report.
  */
-const sourceKinds = ['BANK', 'WALLET', 'PHONE'] as const;
+const sourceKinds = ['BANK', 'WALLET', 'PHONE', 'QRIS'] as const;
+/** A QRIS is kept by its NMID, the key the QRIS checker matches on; a post often shows only the printed NMID. */
+const nmidOnly = /^ID[0-9]{13}$/;
 const platformCodes = Object.keys(sourcePlatforms) as [SourcePlatform, ...SourcePlatform[]];
 /** The platform a link belongs to; any other https page counts as WEB. */
 const platformOf = (url: URL): SourcePlatform =>
@@ -29,7 +32,8 @@ const createInput = z.object({
   modus: z.string().trim().min(3, 'Isi modus singkat.').max(120, 'Maksimal 120 karakter.'),
   note: z.string().trim().max(1000).optional(),
   evidenceIds: z.array(z.uuid()).min(1, 'Lampirkan minimal satu bukti.').max(6),
-  targets: z.array(z.object({ type: z.enum(sourceKinds), provider: z.string().max(40).optional(), value: z.string().max(40) }).strict())
+  targets: z.array(z.object({ type: z.enum(sourceKinds), provider: z.string().max(40).optional(), value: z.string().max(MAX_QRIS_BYTES) }).strict()
+    .refine(t => t.type === 'QRIS' || t.value.length <= 40, { path: ['value'], message: 'Maksimal 40 karakter.' }))
     .min(1, 'Isi minimal satu tujuan pembayaran atau nomor.').max(5),
 }).strict();
 
@@ -117,7 +121,10 @@ export function createSources(ctx: Context) {
       const targets = new Map<string, { kind: typeof sourceKinds[number]; provider: string | null; identifier: string }>();
       input.targets.forEach((target, index) => {
         try {
-          const normalized = normalizeIdentifier(target.type, target.provider ?? null, target.value);
+          const nmid = target.value.trim().replace(/\s+/g, '').toUpperCase();
+          const normalized = target.type === 'QRIS' && nmidOnly.test(nmid)
+            ? { provider: null, identifier: nmid }
+            : normalizeIdentifier(target.type, target.type === 'QRIS' ? null : target.provider ?? null, target.value);
           targets.set([target.type, normalized.provider, normalized.identifier].join('|'),
             { kind: target.type, provider: normalized.provider, identifier: normalized.identifier! });
         } catch (error) {

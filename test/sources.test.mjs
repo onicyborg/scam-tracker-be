@@ -199,3 +199,29 @@ test('the platform is read from the link: X, Threads and any other https page', 
   const ref = await t.as(null).get('/api/v1/reference').expect(200);
   assert.ok(ref.body.sourcePlatforms.some(p => p.code === 'X' && p.label === 'X (Twitter)'));
 });
+
+test('a QRIS is recorded by its NMID, typed from the picture or read from the code, and the QRIS checker finds it', async () => {
+  const { qrisCrc } = await import('../dist/contracts/qris-v1.js');
+  const tlv = (tag, value) => tag + String(value.length).padStart(2, '0') + value;
+  const payload = nmid => {
+    const content = '000201010211' + tlv('51', tlv('00', 'ID.CO.QRIS.WWW') + tlv('02', nmid)) + '5204581253033605802ID' + tlv('59', 'CONTOH TOKO') + tlv('60', 'KOTA UJI') + '6304';
+    return content + qrisCrc(content);
+  };
+  const typed = await t.upload(owner, 'SOURCE');
+  const created = await t.as(owner).post('/api/v1/admin/public-sources', {
+    ...sourceCase([typed]), sourceUrl: 'https://x.com/contoh_akun/status/1234567890123456780',
+    targets: [{ type: 'QRIS', value: 'id 1023 2894 48426' }, { type: 'PHONE', value: '081959354425' }],
+  }).expect(201);
+  assert.deepEqual(created.body.targets.map(x => [x.type, x.identifier]), [['QRIS', 'ID1023289448426'], ['PHONE', '+6281959354425']]);
+  const scanned = await t.upload(owner, 'SOURCE');
+  const second = await t.as(owner).post('/api/v1/admin/public-sources', {
+    ...sourceCase([scanned]), targets: [{ type: 'QRIS', value: payload('ID1020000000888') }],
+  }).expect(201);
+  assert.deepEqual(second.body.targets.map(x => x.identifier), ['ID1020000000888']);
+  await t.as(owner).post('/api/v1/admin/public-sources', { ...sourceCase([scanned]), targets: [{ type: 'QRIS', value: 'bukan qris' }] })
+    .expect(422, /targets\.0\.value/);
+
+  const check = await t.as(null).post('/api/v1/checks', { type: 'QRIS', payload: payload('ID1023289448426') }).expect(200);
+  assert.deepEqual(check.body.publicSources.map(x => x.source), ['X']);
+  assert.equal((await t.as(owner).get('/api/v1/admin/public-sources?kind=QRIS').expect(200)).body.total, 2);
+});

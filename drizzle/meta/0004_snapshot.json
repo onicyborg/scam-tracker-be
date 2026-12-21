@@ -1,5 +1,5 @@
 {
-  "id": "ebb925d2-ba16-4e71-af0c-5646193122e8",
+  "id": "c4249275-f412-482f-b7dc-c64e4565d282",
   "prevId": "5f006aa2-4643-4593-b893-9a62b2492068",
   "version": "7",
   "dialect": "postgresql",
@@ -1527,7 +1527,7 @@
       "checkConstraints": {
         "source_targets_kind": {
           "name": "source_targets_kind",
-          "value": "\"source_targets\".\"kind\" in ('BANK','WALLET','PHONE')"
+          "value": "\"source_targets\".\"kind\" in ('BANK','WALLET','PHONE','QRIS')"
         }
       },
       "isRLSEnabled": false
