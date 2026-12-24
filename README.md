@@ -31,11 +31,7 @@ Untuk stack lengkap dengan data sintetis: dari `deploy/` jalankan `docker compos
 
 ## Reset database
 
-`pnpm db:reset` menghapus seluruh skema ScamTracker (`public`, `identity_vault`, dan riwayat migrasi) lalu menerapkan migrasi v3 dari nol. Perintah ini memerlukan role pemilik tabel di `MIGRATION_DATABASE_URL`, bukan role runtime. Setelah reset, berikan hak akses role runtime:
-
-```bash
-psql "$MIGRATION_DATABASE_URL" -v app_role=<role-app> -v vault_role=<role-vault> -f deploy/grants.sql
-```
+`pnpm db:reset` menghapus seluruh skema ScamTracker (`public`, `identity_vault`, dan riwayat migrasi) lalu menerapkan migrasi v3 dari nol. Semua koneksi (`DATABASE_URL`, `VAULT_DATABASE_URL`, dan `MIGRATION_DATABASE_URL`) memakai user pemilik database, jadi tidak ada langkah grant setelah reset. `deploy/grants.sql` hanya relevan bila suatu saat role runtime dipisah.
 
 Staf ditetapkan lewat `pnpm seed:staff <alias> MODERATOR|SUPER_ADMIN|NONE`. Hak staf aktif setelah akun tersebut mengaktifkan MFA.
 
@@ -45,4 +41,4 @@ Staf ditetapkan lewat `pnpm seed:staff <alias> MODERATOR|SUPER_ADMIN|NONE`. Hak 
 
 ## Pemulihan MFA staf
 
-Jika authenticator dan kode pemulihan hilang, pemilik proyek memverifikasi identitas di luar sistem. Dalam satu transaksi dengan role operator vault, hapus faktor dan sesi pengguna, set `two_factor_enabled` ke false, dan catat audit. Staf lalu masuk dan mendaftarkan authenticator baru sebelum akses staf dipulihkan.
+Jika authenticator dan kode pemulihan hilang, pemilik proyek memverifikasi identitas di luar sistem. Dalam satu transaksi dengan user pemilik database, hapus faktor dan sesi pengguna, set `two_factor_enabled` ke false, dan catat audit. Staf lalu masuk dan mendaftarkan authenticator baru sebelum akses staf dipulihkan.
